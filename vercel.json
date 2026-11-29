@@ -4,6 +4,11 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "installCommand": "npm ci",
+  "git": {
+    "deploymentEnabled": {
+      "claude/*": false
+    }
+  },
   "functions": {
     "api/artist.ts": {
       "maxDuration": 15
