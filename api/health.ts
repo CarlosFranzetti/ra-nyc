@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { historyStatus, indexStatus } from "./_lib/eventCache.js";
 import { soundcloudMode } from "./_lib/artistLinks.js";
+import { dossierStoreStatus, type DossierStoreStatus } from "./_lib/dossier.js";
 import {
   HISTORY_BEHIND_DAYS,
   newYorkDay,
@@ -31,8 +32,14 @@ export interface HealthResponse {
     configured: boolean;
     reachable: boolean;
     /** Which migrations have actually been applied, by the tables they create. */
-    tables: { artist_links: boolean; event_cache: boolean };
+    tables: { artist_links: boolean; event_cache: boolean; artist_dossier: boolean };
   };
+  /**
+   * The DJ dossier store (migration 0008). Absent is a supported state: the
+   * dossier is then rebuilt in memory on every cold resolve and nothing is
+   * remembered between them, which is why it is reported rather than hidden.
+   */
+  dossier: DossierStoreStatus;
   search: {
     /** Days of the window the index holds, out of how many it spans. */
     indexed: number;
@@ -70,7 +77,7 @@ export default async function handler(
 
     const configured = Boolean(process.env.DATABASE_URL);
     const today = newYorkDay();
-    const [status, history] = await Promise.all([
+    const [status, history, dossier] = await Promise.all([
       indexStatus({
         areaId: NYC_AREA_ID,
         behindDays: SEARCH_BEHIND_DAYS,
@@ -84,6 +91,7 @@ export default async function handler(
         from: shiftDay(today, -HISTORY_BEHIND_DAYS),
         to: shiftDay(today, -(SEARCH_BEHIND_DAYS + 1)),
       }),
+      dossierStoreStatus(),
     ]);
 
     const body: HealthResponse = {
@@ -94,7 +102,7 @@ export default async function handler(
       database: {
         configured,
         reachable: status.reachable,
-        tables: status.tables,
+        tables: { ...status.tables, artist_dossier: dossier.present },
       },
       search: {
         indexed: status.daysCovered,
@@ -103,6 +111,7 @@ export default async function handler(
         newest: status.newest,
       },
       history,
+      dossier,
       soundcloud: soundcloudMode(),
     };
 

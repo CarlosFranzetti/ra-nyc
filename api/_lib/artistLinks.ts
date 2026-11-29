@@ -1,15 +1,33 @@
 import {
   accountEvidence,
-  buildArtistContext,
   isContradicted,
   isCorroborated,
-  isDistinctiveTerm,
+  placeDisplay,
+  placesMentioned,
   scoreCandidate,
   type ArtistContext,
   type CandidateProfile,
   type RaOrigin,
 } from "./artistContext.js";
 import { getSql } from "./db.js";
+import {
+  buildDossier,
+  contextFromDossier,
+  indexEvidence,
+  mergeLearned,
+  NO_LEARNED,
+  readDossier,
+  summarizeDossier,
+  type StoredDossier,
+  writeDossier,
+  type Affiliation,
+  type Dossier,
+  type DossierSummary,
+  type Learned,
+  type PlaceItem,
+  type RaSnapshot,
+  type Selection,
+} from "./dossier.js";
 import { artistAppearances, type ArtistAppearance } from "./eventCache.js";
 import { bareName, fold, matchName } from "./fuzzy.js";
 import { normalizeName } from "./normalize.js";
@@ -41,7 +59,7 @@ import { NYC_AREA_ID } from "./ra.js";
  * playback works the same either way.
  */
 
-export { normalizeName };
+export { normalizeName, indexEvidence };
 
 export type SetProvider = "soundcloud" | "mixcloud" | "archive";
 
@@ -661,47 +679,6 @@ function termIn(term: string, text: string): boolean {
   return Boolean(term) && matchName(term, text, "title").kind !== "none";
 }
 
-/** Where a listing title stops being the party's name: "feedbk with Borja S, Hugo". */
-const PARTY_BREAK = /\s[-–—]\s|[:,/+|@&]|\s(?:with|w\/|presents|feat\.?|ft\.?|x|b2b|vs\.?)\s/i;
-
-function partyName(title: string): string | null {
-  const head = title.split(PARTY_BREAK)[0]?.trim() ?? "";
-  const count = head.split(/\s+/).filter(Boolean).length;
-  return count >= 1 && count <= 4 ? head : null;
-}
-
-/**
- * Venues and party names from the artist's own dates in our index, most
- * frequent first. The point is that the index knows things the biography does
- * not: nothing on RA says Hugo plays feedbk, but he has played it every other
- * week since September, and a set titled "feedbk w/ Hugo" is therefore his.
- *
- * Anything containing the artist's own name is dropped ("Laurel Halo All
- * Night" would otherwise make the name its own evidence), as is a TBA venue.
- */
-export function indexEvidence(name: string, appearances: ArtistAppearance[]): string[] {
-  const self = fold(bareName(name));
-  const tally = new Map<string, { text: string; count: number }>();
-  const add = (raw: string | null): void => {
-    const text = raw?.replace(/\s+/g, " ").trim();
-    if (!text || /^tba\b/i.test(text)) return;
-    const key = fold(text);
-    // A venue called "Basement" or "The Room" says nothing about whose set it is.
-    if (key.length < 4 || (self && key.includes(self)) || !isDistinctiveTerm(text)) return;
-    const seen = tally.get(key);
-    if (seen) seen.count += 1;
-    else tally.set(key, { text, count: 1 });
-  };
-  for (const row of appearances) {
-    add(row.venue);
-    add(partyName(row.title));
-  }
-  return [...tally.values()]
-    .sort((a, b) => b.count - a.count)
-    .map((entry) => entry.text)
-    .slice(0, 6);
-}
-
 /** Digits typed for letters, in the order promoters use them. */
 const DELEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b" };
 
@@ -733,13 +710,19 @@ export function userQueries(name: string): string[] {
 }
 
 /** Track searches: the bare name next to each of the best evidence terms. */
-export function evidenceQueries(name: string, evidence: string[]): string[] {
+export function evidenceQueries(name: string, evidence: string[], count: number = EVIDENCE_QUERIES): string[] {
   const bare = bareName(name);
   return evidence
     .filter((term) => fold(term).length >= 4)
-    .slice(0, EVIDENCE_QUERIES)
+    .slice(0, count)
     .map((term) => `${bare} ${term}`);
 }
+
+/**
+ * SoundCloud requests one cold resolve may make, and the whole of the budget.
+ * The dossier spends it better (see `resolveSoundcloud`); it does not raise it.
+ */
+export const SOUNDCLOUD_REQUEST_CAP = 10;
 
 /** How many playlists, and reposts, to read from an account. */
 const COLLECTION_LIMIT = 30;
@@ -947,6 +930,18 @@ interface SoundcloudResult {
    * but its description is not used as a bio and its uploads are not trusted.
    */
   confirmed: boolean;
+  /** Why this account was chosen, in plain words; and what to remember about it. */
+  selection: Selection["soundcloud"];
+  learned: Learned;
+}
+
+/** Whether an email's host (`headsup` in `a@headsup.brussels`) is a name worth keeping. */
+function emailHosts(description: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const m of (description ?? "").matchAll(/[\w.+-]+@([a-z0-9-]+)\.[a-z.]{2,}/gi)) {
+    if (m[1]) out.add(fold(m[1]));
+  }
+  return out;
 }
 
 async function resolveSoundcloud(
@@ -1025,14 +1020,47 @@ async function resolveSoundcloud(
 
   type TrackList = ScTrack[] | { collection?: ScTrack[] };
 
+  // Every request this resolve sends goes through here, so the cap is counted
+  // rather than hoped for, and the log says what was actually spent.
+  let spent = 0;
+  const get = <T>(url: string): Promise<FetchResult<T>> => {
+    spent += 1;
+    return fetchJson<T>(url, signal, auth);
+  };
+
+  // ── The budget ──
+  //
+  // Ten requests. Before: up to two user searches (one when a handle is known),
+  // three evidence searches, the account's tracks, playlists and reposts, and
+  // two bare-name searches. The dossier knows more than three things to search
+  // for, and a slot has to come from somewhere:
+  //
+  // - When the account is known without a search (RA gave the handle) or there
+  //   is a single name variant, one request is spare, and it goes to a fourth
+  //   evidence search.
+  // - When none is spare, the name is common and the dossier has at least four
+  //   things to search beside it, the *plain* bare-name search is dropped. For
+  //   "Penelope" it returns fifty songs called Penelope; the search that asks
+  //   for long tracks only, kept, is the one that finds the radio sets. What
+  //   the plain one alone would catch is a 20 to 30 minute set with no channel
+  //   and no term in it, which the rules would refuse anyway.
+  const common = isCommonName(name);
+  const terms = context.queryTerms ?? evidence;
+  const lookups = context.handles.soundcloud ? 1 : userQueries(name).length;
+  const collections = 2 + (userReposts ? 1 : 0);
+  const room = SOUNDCLOUD_REQUEST_CAP - (lookups + collections + EVIDENCE_QUERIES + 2);
+  const dropPlain = room < 1 && common && terms.length >= EVIDENCE_QUERIES + 1;
+  const spare = room + (dropPlain ? 1 : 0);
+  const evidenceCount = EVIDENCE_QUERIES + (spare >= 1 && terms.length > EVIDENCE_QUERIES ? 1 : 0);
+  const dropped: string[] = dropPlain ? ["scoped-plain"] : [];
+
   // Searches for the name beside each thing we know about the artist start now
   // and overlap everything below: nobody types "Hugo" and gets feedbk's radio
   // show, but "Hugo feedbk" finds it. They are results to be judged, not
   // answers; the account choice below never sees them.
+  const evidenceSearch = evidenceQueries(name, terms, evidenceCount);
   const evidenceSearches = Promise.all(
-    evidenceQueries(name, evidence).map((query) =>
-      fetchJson<TrackList>(trackSearch(query, EVIDENCE_TRACK_LIMIT), signal, auth),
-    ),
+    evidenceSearch.map((query) => get<TrackList>(trackSearch(query, EVIDENCE_TRACK_LIMIT))),
   );
 
   // A handle the artist gave RA outright beats anything a name search can
@@ -1048,11 +1076,7 @@ async function resolveSoundcloud(
   let boostedHandle: string | null = null;
   if (context.handles.soundcloud) {
     const resolved = take(
-      await fetchJson<ScUser & { kind?: string }>(
-        resolveHandle(context.handles.soundcloud),
-        signal,
-        auth,
-      ),
+      await get<ScUser & { kind?: string }>(resolveHandle(context.handles.soundcloud)),
     );
     if (resolved?.username && (resolved.kind ?? "user") === "user") {
       if (context.handleSource.soundcloud === "structured" || scMatchesName(name, resolved)) {
@@ -1083,7 +1107,7 @@ async function resolveSoundcloud(
 
   if (!user) {
     const responses = await Promise.all(
-      userQueries(name).map((query) => fetchJson<TrackList>(userSearch(query), signal, auth)),
+      userQueries(name).map((query) => get<TrackList>(userSearch(query))),
     );
     // Merged by account id, in query order, so SoundCloud's own ranking is only
     // the tie-break it always was: what decides is our own scoring below.
@@ -1127,7 +1151,7 @@ async function resolveSoundcloud(
   }
 
   const readTracks = async (url: string): Promise<ScTrack[]> =>
-    listOf(take(await fetchJson<TrackList>(url, signal, auth)));
+    listOf(take(await get<TrackList>(url)));
 
   // A DJ who uploads nothing keeps their sets in playlists and reposts, so for
   // any account with an id those are read beside its uploads. Both endpoints
@@ -1135,26 +1159,29 @@ async function resolveSoundcloud(
   // it is not `degraded`, it is logged, and the page simply has less.
   const collectionFetches: Promise<FetchResult<unknown>>[] = user?.id
     ? [
-        fetchJson<unknown>(userPlaylists(user.id), signal, auth),
-        userReposts ? fetchJson<unknown>(userReposts(user.id), signal, auth) : Promise.resolve(NO_REPOSTS),
+        get<unknown>(userPlaylists(user.id)),
+        userReposts ? get<unknown>(userReposts(user.id)) : Promise.resolve(NO_REPOSTS),
       ]
     : [];
   const [own, playlistResult, repostResult] = user?.id
     ? await Promise.all([readTracks(userTracks(user.id)), ...collectionFetches] as const)
     : ([[], undefined, undefined] as const);
 
-  const common = isCommonName(name);
   const single = !/\s/.test(bare);
   const self = fold(bare);
   const nameInTitle = (title: string): boolean => matchName(name, title, "title").kind !== "none";
   // What we know about the artist, searched for in a track. Grows below once
   // the account is believed, because its own description is then evidence.
-  let evidenceNow = evidence;
+  //
+  // What an earlier resolve learned (a radio channel, the words of an account's
+  // own description) helps keep a track. It never helps *confirm an account*:
+  // the account it came from may have been the wrong one.
+  let evidenceNow = [...evidence, ...(context.learned ?? [])];
   const haystack = (t: ScTrack): string =>
     [t.title, t.user?.username, t.user?.permalink, t.description, t.tag_list].filter(Boolean).join(" ");
-  const carriesEvidence = (t: ScTrack): boolean => {
+  const carriesEvidence = (t: ScTrack, from: string[] = evidenceNow): boolean => {
     const text = haystack(t);
-    return evidenceNow.some((term) => termIn(term, text));
+    return from.some((term) => termIn(term, text));
   };
 
   // A common name matched on its display name alone is not yet the artist. It
@@ -1170,7 +1197,7 @@ async function resolveSoundcloud(
           user.verified === true ||
           (user.followers_count ?? 0) >= 5_000 ||
           corroborated(user))) ||
-      own.some((t) => nameInTitle(t.title ?? "") && carriesEvidence(t)));
+      own.some((t) => nameInTitle(t.title ?? "") && carriesEvidence(t, evidence)));
 
   // An account we believe describes the artist's world in its own words: the
   // collective in its @handle, the booking agency in its email address, the
@@ -1179,7 +1206,7 @@ async function resolveSoundcloud(
   if (confirmed && user) {
     evidenceNow = [
       ...new Map(
-        [...evidence, ...accountEvidence(name, user.description)].map((term) => [fold(term), term]),
+        [...evidenceNow, ...accountEvidence(name, user.description)].map((term) => [fold(term), term]),
       ).values(),
     ];
   }
@@ -1256,10 +1283,13 @@ async function resolveSoundcloud(
   };
 
   const kept = new Map<string, { set: ArtistSet; tier: number }>();
+  /** Set id -> the trusted channel that published it: where this DJ is heard. */
+  const channels = new Map<string, string>();
   const keep = (t: ScTrack, mode: "own" | "collection" | "search"): void => {
     const tier = judge(t, mode);
     if (tier === false) return;
     const id = `sc-${t.id ?? t.permalink_url}`;
+    if (mode !== "own" && isTrustedChannel(t) && t.user?.username) channels.set(id, t.user.username);
     const seen = kept.get(id);
     // Found twice: the better route stands.
     if (seen) {
@@ -1309,9 +1339,16 @@ async function resolveSoundcloud(
   let scoped: ScTrack[] = [];
   let scopedLong: ScTrack[] = [];
   if (!skipScoped && ownKept === 0) {
+    // Gated on what is left of the budget, long-form first: it is the one that
+    // finds radio sets. Reached only when a handle that failed the name test
+    // sent the resolve on to a user search as well.
+    const runLong = SOUNDCLOUD_REQUEST_CAP - spent >= 1;
+    const runPlain = !dropPlain && SOUNDCLOUD_REQUEST_CAP - spent >= (runLong ? 2 : 1);
+    if (!runLong) dropped.push("scoped-long");
+    if (!runPlain && !dropPlain) dropped.push("scoped-plain");
     [scoped, scopedLong] = await Promise.all([
-      readTracks(trackSearch(bare, CATALOGUE_LIMIT)),
-      readTracks(trackSearch(bare, CATALOGUE_LIMIT, true)),
+      runPlain ? readTracks(trackSearch(bare, CATALOGUE_LIMIT)) : Promise.resolve([] as ScTrack[]),
+      runLong ? readTracks(trackSearch(bare, CATALOGUE_LIMIT, true)) : Promise.resolve([] as ScTrack[]),
     ]);
   }
 
@@ -1330,16 +1367,94 @@ async function resolveSoundcloud(
         (a, b) =>
           a.tier - b.tier || (Date.parse(b.set.createdAt ?? "") || 0) - (Date.parse(a.set.createdAt ?? "") || 0),
       );
-    for (const dropped of found.slice(MAX_FOUND_COMMON)) kept.delete(dropped.set.id);
+    for (const extra of found.slice(MAX_FOUND_COMMON)) kept.delete(extra.set.id);
   }
   const tiers: Record<string, number> = {};
   for (const e of kept.values()) tiers[e.set.id] = e.tier;
   const tally: Record<number, number> = {};
   for (const tier of Object.values(tiers)) tally[tier] = (tally[tier] ?? 0) + 1;
 
+  // ── What this resolve teaches the dossier ──
+  //
+  // Only from an account we have a real reason to believe in (a handle RA or the
+  // bio gave, or a profile that corroborates what RA says), because what an
+  // account says about itself is evidence for *its owner*. Everything here is
+  // low confidence and is kept apart from what RA said (see `Dossier.learned`).
+  const believed =
+    Boolean(user) && (givenHandle || (user !== undefined && corroborated(user)));
+  const learnedAffiliations: Affiliation[] = [];
+  const learnedBased: PlaceItem[] = [];
+  if (believed && user) {
+    const hosts = emailHosts(user.description);
+    for (const term of accountEvidence(name, user.description)) {
+      const fromEmail = hosts.has(fold(term));
+      learnedAffiliations.push({
+        name: term,
+        kind: fromEmail ? "agency" : "named",
+        source: "account",
+        confidence: "low",
+        ...(fromEmail ? { private: true } : {}),
+      });
+    }
+    const city = user.city?.trim();
+    if (city && city.length <= 60) {
+      learnedBased.push({
+        name: city,
+        kind: "city",
+        iso2: user.country_code?.trim().toUpperCase() || null,
+        source: "account",
+        confidence: "medium",
+      });
+    }
+  }
+  const channelNames = [...new Set([...channels.entries()].filter(([id]) => kept.has(id)).map(([, n]) => n))];
+  for (const channel of channelNames.slice(0, 3)) {
+    learnedAffiliations.push({ name: channel, kind: "radio", source: "sets", confidence: "low" });
+  }
+
+  const reasons: string[] = [];
+  if (user) {
+    const about = `${user.description ?? ""} ${user.city ?? ""}`;
+    if (givenHandle) {
+      reasons.push(
+        context.handleSource.soundcloud === "structured"
+          ? "Resident Advisor lists this account"
+          : "Linked from the Resident Advisor biography",
+      );
+    }
+    if (isExactName(name, scNameFields(user))) reasons.push("Name matches exactly");
+    for (const term of (context.affiliations ?? []).filter((t) => termIn(t, about)).slice(0, 2)) {
+      reasons.push(`Its profile names ${term}`);
+    }
+    const homes = context.origin?.places ?? [];
+    const city = placesMentioned(user.city).find((p) => homes.includes(p));
+    if (city) reasons.push(`City matches ${placeDisplay(city)}`);
+    if (user.country_code && context.origin?.iso2 && user.country_code.toUpperCase() === context.origin.iso2) {
+      reasons.push("Country matches Resident Advisor");
+    }
+    const insta = context.handles.instagram?.toLowerCase();
+    if (insta && insta.length >= 4 && about.toLowerCase().includes(insta)) reasons.push("Same Instagram as Resident Advisor");
+    if (user.verified) reasons.push("Verified account");
+    else if ((user.followers_count ?? 0) >= 5_000) reasons.push("Large following");
+  }
+  const selection: Selection["soundcloud"] = user
+    ? { handle: soundcloudHandle(user), name: user.username ?? null, confirmed, reasons: reasons.slice(0, 4) }
+    : null;
+
   console.info("[sc] resolve", {
     artist: bare,
     mode,
+    // Requests actually sent, and what was dropped to stay inside the ten.
+    requests: spent,
+    dropped,
+    queries: evidenceSearch,
+    // What the dossier handed over before any of this ran.
+    dossier: {
+      terms: evidence,
+      queryTerms: terms.slice(0, evidenceCount),
+      learned: context.learned ?? [],
+      countries: context.origin?.countries ?? [],
+    },
     account: user?.id ?? null,
     confirmed,
     common,
@@ -1376,6 +1491,8 @@ async function resolveSoundcloud(
       sets: [...kept.values()].map((e) => e.set),
       tiers,
       confirmed,
+      selection,
+      learned: { affiliations: learnedAffiliations, based: learnedBased },
     },
     degraded,
   };
@@ -1670,17 +1787,23 @@ async function raGraphql(
 interface RaFieldResult {
   artist: Record<string, unknown> | null;
   transient: boolean;
+  /**
+   * RA answered the query, whatever it said. An artist that does not exist
+   * comes back `ok` with a null artist, and must not be asked about field by
+   * field as if the query had been wrong.
+   */
+  ok: boolean;
 }
 
 /**
  * Runs `artist(id: $id) { <selection> }` as a query of its own.
  *
- * RA's schema has not been confirmed from here, and in GraphQL one unknown field
- * fails the entire query. So every field we want gets its own request: a wrong
- * guess costs that field and nothing else. Every failure is logged with the
- * field and RA's own message, which is how the right shape gets found - the old
- * single query retried silently, and "RA's biography is never returned" went
- * unnoticed in production because nothing said why.
+ * In GraphQL one unknown field fails the entire query, and for a long time
+ * RA's schema was a guess, so every field got its own request. It is no longer
+ * a guess (see `RA_GROUPS`), but the habit is kept as the fallback: a group
+ * that fails is asked again a field at a time, so one field RA renames costs
+ * that field and nothing else. Every failure is logged with the field and RA's
+ * own message, which is how the right shape gets found.
  */
 async function raArtistField(
   selection: string,
@@ -1701,8 +1824,8 @@ async function raArtistField(
   const transient =
     !res.ok &&
     (res.reason !== "http" || res.status === 429 || (res.status !== undefined && res.status >= 500));
-  if (!res.ok || body?.errors?.length) return { artist: null, transient };
-  return { artist: body?.data?.artist ?? null, transient: false };
+  if (!res.ok || body?.errors?.length) return { artist: null, transient, ok: false };
+  return { artist: body?.data?.artist ?? null, transient: false, ok: true };
 }
 
 function trimmed(value: unknown): string | null {
@@ -1750,62 +1873,153 @@ function readCountry(value: unknown): RaOrigin | null {
 export interface RaArtist {
   url: string | null;
   biography: string | null;
-  /** Only when RA exposed a country. */
+  /** Only when RA exposed a country: where they live now, else where they are from. */
   origin?: RaOrigin;
   /** Only when RA exposed one. */
   socials?: { soundcloud?: string };
   /** True when a query failed in a way a retry might fix. */
   degraded: boolean;
+  residentCountry: RaOrigin | null;
+  homeCountry: RaOrigin | null;
+  /** RA's "area" for the artist: a city, or something RA-internal like "Central". */
+  area: string | null;
+  labels: string[];
+  aliases: string[];
+  profiles: { soundcloud: string | null; instagram: string | null; website: string | null; bandcamp: string | null };
+  /**
+   * The questions that went unanswered, for any reason. `degraded` says whether a
+   * retry is likely to help; this says whether the answer is whole. A dossier
+   * built from a partial one is never believed for long.
+   */
+  missing: string[];
+  /** How many requests RA was sent. */
+  requests: number;
 }
 
 /**
- * RA profile URL, biography, origin and social handles.
+ * What we ask RA, in as few requests as the schema allows.
  *
- * Six small queries in parallel rather than one big one - see `raArtistField` -
- * all under the one RA deadline the caller passes. Only `contentUrl` is known to
- * exist. The rest are educated guesses at RA's schema, each optional: with every
- * guess wrong this returns exactly what the old single query did, and logs six
- * lines saying why.
+ * Checked against ra.co/graphql on 2026-11-29: all of these exist on `Artist`
+ * (`biography` takes a `{ blurb content }` selection and has no scalar form,
+ * which is why the old scalar guess failed on every cold resolve). Six requests
+ * became three. `mixcloud`, `youtube` and `beatport` are not fields.
  *
- * Costs about six RA requests per cold resolve instead of one or two. They run
- * only on a cache miss, and the log lines say which to drop once it is known
- * which fields exist.
+ * A group that fails with a schema error is retried one field at a time, so a
+ * future rename costs the field and not the group; that is the only way this
+ * ever sends more than three.
+ */
+const RA_GROUPS: string[][] = [
+  ["contentUrl", "country { name urlCode }", "residentCountry { name urlCode }", "area { name }"],
+  ["biography { blurb content }"],
+  ["soundcloud", "instagram", "website", "bandcamp", "aliases", "labels { name }"],
+];
+
+/** `"a, b; c"` or `["a", "b"]` as a short list of names. */
+function readNames(value: unknown): string[] {
+  const raw = Array.isArray(value)
+    ? value.map((v) => (typeof v === "string" ? v : (v as { name?: unknown } | null)?.name))
+    : typeof value === "string"
+      ? value.split(/[,;\n]+/)
+      : [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const text = trimmed(item);
+    if (!text || text.length > 80 || seen.has(text.toLowerCase())) continue;
+    seen.add(text.toLowerCase());
+    out.push(text);
+  }
+  return out.slice(0, 12);
+}
+
+/** A profile address RA holds, unless it is somewhere this app never shows. */
+function readProfile(value: unknown): string | null {
+  const text = trimmed(value);
+  return text && text.length <= 300 && !isBannedUrl(text) ? text : null;
+}
+
+/**
+ * RA profile URL, biography, countries, area, labels, aliases and profile
+ * addresses.
+ *
+ * Three requests in parallel (see `RA_GROUPS`), all under the one RA deadline the
+ * caller passes. It used to be six, one of which failed every time.
  */
 export async function resolveRa(artistId: string, signal?: AbortSignal): Promise<RaArtist> {
-  const queries = [
-    "contentUrl",
-    "biography { blurb content }",
-    "biography",
-    "country { name urlCode }",
-    "residentCountry { name urlCode }",
-    "soundcloud",
-  ];
-  const settled = await Promise.allSettled(
-    queries.map((selection) => raArtistField(selection, artistId, signal)),
-  );
-  const [url, bioObject, bioScalar, country, resident, soundcloud] = settled.map(
-    (r, i): RaFieldResult => {
-      if (r.status === "fulfilled") return r.value;
-      console.warn("[ra] artist query", queries[i], String(r.reason));
-      return { artist: null, transient: true };
-    },
-  ) as [RaFieldResult, RaFieldResult, RaFieldResult, RaFieldResult, RaFieldResult, RaFieldResult];
+  let requests = 0;
+  const ask = async (selection: string): Promise<RaFieldResult> => {
+    requests += 1;
+    return raArtistField(selection, artistId, signal);
+  };
 
-  const path = trimmed(url.artist?.contentUrl);
-  const biography =
-    readBiography(bioObject.artist?.biography) ?? readBiography(bioScalar.artist?.biography);
+  const missing: string[] = [];
+  let transient = false;
+  const merged: Record<string, unknown> = {};
 
+  const runGroup = async (pieces: string[]): Promise<void> => {
+    let settled: RaFieldResult;
+    try {
+      settled = await ask(pieces.join(" "));
+    } catch (error) {
+      console.warn("[ra] artist query", pieces.join(" "), String(error));
+      missing.push(...pieces);
+      transient = true;
+      return;
+    }
+    if (settled.ok) {
+      Object.assign(merged, settled.artist ?? {});
+      return;
+    }
+    if (settled.transient || pieces.length === 1) {
+      missing.push(...pieces);
+      transient ||= settled.transient;
+      return;
+    }
+    // A schema error: find out which field, so the rest are not lost with it.
+    const each = await Promise.allSettled(pieces.map((piece) => ask(piece)));
+    each.forEach((result, i) => {
+      if (result.status === "fulfilled" && result.value.ok) Object.assign(merged, result.value.artist ?? {});
+      else {
+        missing.push(pieces[i]!);
+        if (result.status === "rejected") {
+          console.warn("[ra] artist query", pieces[i], String(result.reason));
+          transient = true;
+        } else transient ||= result.value.transient;
+      }
+    });
+  };
+  await Promise.all(RA_GROUPS.map(runGroup));
+
+  const path = trimmed(merged.contentUrl);
+  const biography = readBiography(merged.biography);
+
+  const resident = readCountry(merged.residentCountry);
+  const home = readCountry(merged.country);
   // Resident country first: where someone lives now says more about which
   // account is theirs than where they were born.
-  const origin = readCountry(resident.artist?.residentCountry) ?? readCountry(country.artist?.country);
-  const sc = trimmed(soundcloud.artist?.soundcloud);
+  const origin = resident ?? home;
+  const sc = readProfile(merged.soundcloud);
+  const area = trimmed((merged.area as { name?: unknown } | null | undefined)?.name);
 
   return {
     url: path ? (path.startsWith("http") ? path : `https://ra.co${path}`) : null,
     biography,
     ...(origin ? { origin } : {}),
     ...(sc ? { socials: { soundcloud: sc } } : {}),
-    degraded: [url, bioObject, bioScalar, country, resident, soundcloud].some((r) => r.transient),
+    degraded: transient,
+    residentCountry: resident,
+    homeCountry: home,
+    area,
+    labels: readNames(merged.labels),
+    aliases: readNames(merged.aliases),
+    profiles: {
+      soundcloud: sc,
+      instagram: readProfile(merged.instagram),
+      website: readProfile(merged.website),
+      bandcamp: readProfile(merged.bandcamp),
+    },
+    missing,
+    requests,
   };
 }
 
@@ -2001,7 +2215,7 @@ const AUTO_ROW_TTL_MS = 90 * 24 * 60 * 60 * 1000;
  * single view until the clock caught up. Set it to a moment before the
  * deploy, not a round date after it.
  */
-export const RESOLVER_EPOCH = "2026-11-19T02:37:00Z";
+export const RESOLVER_EPOCH = "2026-11-29T21:00:00Z";
 
 interface ArtistRow {
   ra_artist_id: string;
@@ -2118,6 +2332,52 @@ async function writeCached(links: ArtistLinks): Promise<void> {
   }
 }
 
+// ─── The dossier, at the edge of the resolver ───────────────────────────────
+
+/** What RA said, in the shape the dossier keeps it. */
+function snapshotOf(ra: RaArtist, now: number): RaSnapshot {
+  return {
+    url: ra.url,
+    // Bounded: a stored dossier is read on every cached artist view.
+    biography: ra.biography ? ra.biography.slice(0, 6_000) : null,
+    residentCountry: ra.residentCountry,
+    homeCountry: ra.homeCountry,
+    area: ra.area,
+    labels: ra.labels,
+    aliases: ra.aliases,
+    profiles: ra.profiles,
+    fetchedAt: new Date(now).toISOString(),
+  };
+}
+
+/**
+ * A dossier with nothing banned in it. The YouTube rule has three doors for
+ * links and sets; a dossier holds addresses too (the website and Bandcamp RA
+ * gives), so it has the same ones: scrubbed when built and when read back.
+ */
+export function scrubDossier(d: Dossier): Dossier {
+  const handles = { ...d.handles };
+  for (const key of ["bandcamp", "website"] as const) {
+    if (handles[key] && isBannedUrl(handles[key]!.value)) delete handles[key];
+  }
+  const clean = (value: string | null | undefined): string | null => (value && !isBannedUrl(value) ? value : null);
+  const profiles = d.ra?.profiles ?? { soundcloud: null, instagram: null, website: null, bandcamp: null };
+  return {
+    ...d,
+    handles,
+    ra: {
+      ...d.ra,
+      url: clean(d.ra.url),
+      profiles: {
+        soundcloud: clean(profiles.soundcloud),
+        instagram: clean(profiles.instagram),
+        website: clean(profiles.website),
+        bandcamp: clean(profiles.bandcamp),
+      },
+    },
+  };
+}
+
 // ─── Entry point ────────────────────────────────────────────────────────────
 
 /** Tie-break only: SoundCloud first, then Mixcloud, then the fallbacks. */
@@ -2212,10 +2472,23 @@ export async function getArtistLinks(
   artistId: string,
   name: string,
   options: { refresh?: boolean } = {},
-): Promise<{ links: ArtistLinks; degraded: boolean }> {
+): Promise<{ links: ArtistLinks; degraded: boolean; dossier: DossierSummary | null }> {
+  // The dossier is read beside the stored answer, in the same breath: a stored
+  // answer still has to say who the DJ is (the artist sheet shows it under the
+  // name), and the dossier is what a resolve starts from when there is none.
+  let stored: StoredDossier | null;
   if (!options.refresh) {
-    const cachedRow = await readCached(artistId);
-    if (cachedRow) return { links: cachedRow, degraded: false };
+    const [cachedRow, storedDossier] = await Promise.all([readCached(artistId), readDossier(artistId)]);
+    if (cachedRow) {
+      return {
+        links: cachedRow,
+        degraded: false,
+        dossier: storedDossier ? summarizeDossier(scrubDossier(storedDossier.dossier)) : null,
+      };
+    }
+    stored = storedDossier;
+  } else {
+    stored = await readDossier(artistId);
   }
 
   /**
@@ -2251,30 +2524,59 @@ export async function getArtistLinks(
         return { value: null, degraded: true };
       });
 
-    // The lineup history is read beside RA, inside RA's own window, and held
-    // to a shorter one: it is a nicety and never an outage. With no history,
-    // or a slow database, the resolve simply has fewer terms to search with.
-    const [ra, appearances] = await Promise.all([
-      resolveRa(artistId, deadline(RA_TIMEOUT_MS)),
+    // The dossier first, before anything is asked of SoundCloud. Within its
+    // lifetime it comes from our own database and RA is not asked at all; past
+    // it, RA is asked once (three requests) and the answer is kept. The lineup
+    // history is read either way, beside RA and inside RA's own window, and
+    // held to a shorter one: it is a nicety and never an outage, and it is the
+    // one part of a dossier that moves every week.
+    const fresh = stored && !stored.stale ? stored.dossier : null;
+    const [raResult, appearances] = await Promise.all([
+      fresh ? Promise.resolve(null) : resolveRa(artistId, deadline(RA_TIMEOUT_MS)),
       readAppearances(artistId),
     ]);
-    // A bio-less or failed RA lookup still yields the parenthetical off the
-    // name, and with every optional RA field missing matching behaves as it did
-    // before any of them were asked for.
-    const base = buildArtistContext(name, ra.biography, {
-      origin: ra.origin,
-      soundcloud: ra.socials?.soundcloud,
-    });
-    // The biography's named things first, then the venues and parties our own
-    // index has seen this artist play.
-    const evidence = [
-      ...new Map(
-        [...(base.evidence ?? []), ...indexEvidence(name, appearances)]
-          .filter((term) => isDistinctiveTerm(term, normalizeName(name)))
-          .map((term) => [fold(term), term]),
-      ).values(),
-    ].slice(0, 10);
-    const context = { ...base, evidence };
+
+    let snapshot: RaSnapshot;
+    let raDegraded = false;
+    let complete = true;
+    let missing: string[] = [];
+    let learned: Learned = NO_LEARNED;
+    if (fresh) {
+      snapshot = fresh.ra;
+      complete = fresh.complete;
+      missing = fresh.missing;
+      learned = fresh.learned ?? NO_LEARNED;
+    } else if (raResult && raResult.degraded && stored?.dossier.ra) {
+      // RA is having a bad moment and we knew them once: lean on that, and say
+      // so, so that nothing built from it is remembered as whole.
+      snapshot = stored.dossier.ra;
+      raDegraded = true;
+      complete = false;
+      missing = raResult.missing;
+    } else if (raResult) {
+      snapshot = snapshotOf(raResult, Date.now());
+      raDegraded = raResult.degraded;
+      complete = raResult.missing.length === 0;
+      missing = raResult.missing;
+    } else {
+      throw new Error("unreachable: neither a dossier nor an RA answer");
+    }
+
+    const dossierInput = {
+      id: artistId,
+      name,
+      ra: snapshot,
+      appearances,
+      variants: userQueries(name),
+      complete,
+      missing,
+    };
+    let dossier = scrubDossier(buildDossier({ ...dossierInput, learned }));
+    // Kept before SoundCloud is asked, so an outage there cannot lose it. An
+    // incomplete one (RA answered in part) is kept for a day, never longer; one
+    // built while RA was failing is not kept at all.
+    if (!fresh && !raDegraded) await writeDossier(dossier);
+    const context = contextFromDossier(dossier);
 
     const catalogueSignal = deadline(UPSTREAM_TIMEOUT_MS);
     const [soundcloudResult, mixcloudResult] = await Promise.all([
@@ -2289,13 +2591,23 @@ export async function getArtistLinks(
     let archiveResult: Resolved<ArtistSet[]> = { value: [], degraded: false };
     if ((soundcloud?.sets.length ?? 0) + (mixcloud?.sets.length ?? 0) === 0) {
       archiveResult = await settle(
-        resolveArchive(name, evidence, deadline(ARCHIVE_TIMEOUT_MS)),
+        resolveArchive(name, context.evidence ?? [], deadline(ARCHIVE_TIMEOUT_MS)),
         "archive",
       ).then((r) => ({ value: r.value ?? [], degraded: r.degraded }));
     }
 
     const degraded =
-      ra.degraded || soundcloudResult.degraded || mixcloudResult.degraded || archiveResult.degraded;
+      raDegraded || soundcloudResult.degraded || mixcloudResult.degraded || archiveResult.degraded;
+
+    // What this resolve learned goes into the dossier, so the next one starts
+    // from it; and why the account was chosen, so the artist sheet can say.
+    dossier = scrubDossier(
+      buildDossier({
+        ...dossierInput,
+        learned: soundcloud ? mergeLearned(learned, soundcloud.learned) : learned,
+        selection: { soundcloud: soundcloud?.selection ?? null, at: new Date().toISOString() },
+      }),
+    );
 
     const fallback = buildFallbackLinks(name);
 
@@ -2319,11 +2631,11 @@ export async function getArtistLinks(
     // source gets its turn. A SoundCloud description is used only for an
     // account we believe is the artist's; the context above was built from the
     // original text, so the handles in it have already been used as evidence.
-    const raBio = cleanBioText(ra.biography);
+    const raBio = cleanBioText(snapshot.biography);
     const mixcloudBio = cleanBioText(mixcloud?.biog);
     const soundcloudBio = soundcloud?.confirmed ? cleanBioText(soundcloud.description) : null;
     const bio: ArtistBio | null = raBio
-      ? { text: raBio, source: "Resident Advisor", url: ra.url }
+      ? { text: raBio, source: "Resident Advisor", url: snapshot.url }
       : mixcloudBio
         ? { text: mixcloudBio, source: "Mixcloud", url: mixcloud?.url ?? null }
         : soundcloudBio
@@ -2352,7 +2664,7 @@ export async function getArtistLinks(
       mixcloudUrl: mixcloud?.url ?? null,
       soundcloudUser: soundcloud?.user ?? null,
       soundcloudUrl: soundcloud?.url ?? fallback.soundcloudUrl,
-      raUrl: ra.url ?? fallback.raUrl,
+      raUrl: snapshot.url ?? fallback.raUrl,
       bio,
       sets,
       links: linkList,
@@ -2367,8 +2679,11 @@ export async function getArtistLinks(
     // A degraded result is an answer with holes in it. Remembering it would
     // make the holes permanent: one 429 from SoundCloud used to leave an artist
     // with no sets until someone deleted the row by hand.
-    if (!degraded) await writeCached(clean);
-    return { links: clean, degraded };
+    if (!degraded) {
+      await writeCached(clean);
+      await writeDossier(dossier);
+    }
+    return { links: clean, degraded, dossier: summarizeDossier(dossier) };
   } finally {
     timers.forEach(clearTimeout);
   }

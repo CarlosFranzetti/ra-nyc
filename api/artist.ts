@@ -5,6 +5,7 @@ import {
   type ArtistLinks,
 } from "./_lib/artistLinks.js";
 import { isDbEnabled } from "./_lib/db.js";
+import type { DossierSummary } from "./_lib/dossier.js";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 
 export interface ArtistResponse extends ArtistLinks {
@@ -16,6 +17,13 @@ export interface ArtistResponse extends ArtistLinks {
    * having no sets for a DJ, and that ambiguity has cost real debugging time.
    */
   soundcloud: "official" | "api-v2" | "off";
+  /**
+   * Who this DJ is, in a form safe to show: where they are based, what they are
+   * tied to, and why the SoundCloud account was chosen. Null when there is no
+   * dossier to report (no database, or the migration is not applied and this
+   * answer came from the saved copy).
+   */
+  dossier: DossierSummary | null;
 }
 
 /**
@@ -78,7 +86,7 @@ export default async function handler(
       return send(res, 400, { error: "Query param `name` is too long" });
     }
 
-    const { links, degraded } = await getArtistLinks(id, name);
+    const { links, degraded, dossier } = await getArtistLinks(id, name);
 
     // Very long edge cache: a DJ's Mixcloud/SoundCloud identity effectively
     // never changes, and this is the layer that protects those APIs from our
@@ -97,6 +105,7 @@ export default async function handler(
         ...links,
         persisted: isDbEnabled(),
         soundcloud: soundcloudMode(),
+        dossier,
       } satisfies ArtistResponse,
       degraded
         ? "public, max-age=60, s-maxage=300"

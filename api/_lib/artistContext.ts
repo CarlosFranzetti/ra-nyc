@@ -67,11 +67,40 @@ export interface ArtistContext {
    */
   evidence?: string[];
   /**
+   * What to put beside the name in a track search, best first and varied (a
+   * label, a radio show, a venue) rather than three of one kind. Absent means
+   * the first of `evidence`, which is what the resolver did before the dossier.
+   */
+  queryTerms?: string[];
+  /**
    * Where the artist is from, as far as anything says. Absent when nothing does,
    * so every consumer has to cope with it missing — which is the normal case
    * until RA's schema is confirmed.
    */
-  origin?: { iso2: string | null; places: string[] };
+  origin?: {
+    iso2: string | null;
+    places: string[];
+    /**
+     * Countries the artist is placed in by something structured (RA's resident
+     * and home country, the countries of the cities their bio says they live
+     * in). Empty when only a name suffix such as "(US)" says anything, because
+     * that is a tiebreaker RA wrote, not a statement about where they live.
+     */
+    countries?: string[];
+  };
+  /**
+   * The strongest named things the artist is tied to - labels, parties, radio
+   * shows, residencies - as display strings, best first. An account whose own
+   * description names one is very probably theirs, so scoring rewards it. This
+   * is a subset of `evidence` and never contains a learned or index-only term.
+   */
+  affiliations?: string[];
+  /**
+   * Terms learned from an account or a set found on an earlier resolve. They
+   * may help *keep a track*; they never help *confirm an account*, because the
+   * account they came from may have been the wrong one.
+   */
+  learned?: string[];
 }
 
 export const EMPTY_CONTEXT: ArtistContext = {
@@ -171,7 +200,128 @@ const PLACES: readonly string[] = [
   "illinois", "michigan", "ohio", "pennsylvania", "colorado", "oregon",
   "nevada", "arizona", "louisiana", "tennessee", "north carolina", "virginia",
   "maryland", "connecticut", "hawaii", "new mexico", "minnesota", "wisconsin",
+  // Added with the dossier, which compares a candidate's city with the DJ's
+  // country, so a city has to be known to be placed. Cities that are also
+  // ordinary words or common names (Venice, Central, Orange) are left out.
+  "porto", "lyon", "marseille", "toulouse", "nantes", "brighton", "cardiff",
+  "edinburgh", "belfast", "sheffield", "newcastle", "nottingham", "liverpool",
+  "gothenburg", "malmo", "bergen", "tallinn", "riga", "vilnius",
+  "kyiv", "bucharest", "sofia", "belgrade", "zagreb", "ljubljana", "sarajevo",
+  "tbilisi", "beirut", "cairo", "casablanca", "dakar", "accra", "mumbai",
+  "delhi", "bangalore", "bangkok", "jakarta", "manila", "singapore",
+  "hong kong", "taipei", "kuala lumpur", "hanoi", "auckland", "wellington",
+  "perth", "brisbane", "vancouver", "calgary", "ottawa", "havana", "san juan",
+  "medellin", "quito", "montevideo", "guadalajara", "monterrey", "benidorm",
+  "ibiza", "seville", "bilbao", "lisboa", "turin", "bologna",
+  "palermo", "dusseldorf", "stuttgart", "dresden", "bonn",
+  "ghent", "bruges", "lausanne", "basel", "salzburg", "graz", "bratislava",
+  "buffalo", "rochester", "albany", "raleigh", "orlando", "tampa",
+  "memphis", "louisville", "indianapolis", "milwaukee", "tucson",
+  "albuquerque", "anchorage", "new haven", "long island", "jersey city",
+  "hoboken", "staten island", "harlem",
 ];
+
+/**
+ * Where a place is, as an ISO country code. Only the curated places above, and
+ * only so a candidate's city can be tested against the DJ's *country*: a DJ
+ * whose RA profile says Italy is not the one whose SoundCloud says Brooklyn,
+ * and nothing finer than a country is claimed here. Regions that span countries
+ * ("america") are the country they mean in this scene.
+ */
+const PLACE_COUNTRY: Record<string, string> = Object.fromEntries(
+  (
+    [
+      ["US", "new york|new york city|nyc|brooklyn|queens|manhattan|bronx|ridgewood|bushwick|united states|america|usa|detroit|chicago|los angeles|san francisco|miami|houston|atlanta|dallas|austin|seattle|portland|denver|boston|philadelphia|baltimore|washington|new orleans|las vegas|phoenix|san diego|minneapolis|pittsburgh|cleveland|columbus|nashville|charlotte|oakland|honolulu|san jose|sacramento|st louis|kansas city|salt lake city|providence|hollywood|florida|california|texas|new jersey|massachusetts|illinois|michigan|ohio|pennsylvania|colorado|oregon|nevada|arizona|louisiana|tennessee|north carolina|virginia|maryland|connecticut|hawaii|new mexico|minnesota|wisconsin|buffalo|rochester|albany|raleigh|orlando|tampa|memphis|louisville|indianapolis|milwaukee|tucson|albuquerque|anchorage|new haven|long island|jersey city|hoboken|staten island|harlem"],
+      ["DE", "berlin|hamburg|cologne|frankfurt|leipzig|munich|dusseldorf|stuttgart|dresden|bonn"],
+      ["GB", "london|manchester|bristol|leeds|glasgow|brighton|cardiff|edinburgh|belfast|sheffield|newcastle|nottingham|liverpool"],
+      ["IE", "dublin"],
+      ["FR", "paris|lyon|marseille|toulouse|nantes"],
+      ["NL", "amsterdam|rotterdam"],
+      ["BE", "brussels|antwerp|ghent|bruges"],
+      ["PT", "lisbon|lisboa|porto"],
+      ["ES", "madrid|barcelona|benidorm|ibiza|seville|bilbao"],
+      ["IT", "milan|rome|naples|turin|bologna|palermo"],
+      ["GR", "athens"],
+      ["TR", "istanbul"],
+      ["IL", "tel aviv"],
+      ["ZA", "johannesburg|cape town|durban"],
+      ["NG", "lagos"],
+      ["KE", "nairobi"],
+      ["UG", "kampala"],
+      ["DK", "copenhagen"],
+      ["SE", "stockholm|gothenburg|malmo"],
+      ["NO", "oslo|bergen"],
+      ["FI", "helsinki"],
+      ["IS", "reykjavik"],
+      ["PL", "warsaw|krakow"],
+      ["CZ", "prague"],
+      ["HU", "budapest"],
+      ["AT", "vienna|salzburg|graz"],
+      ["CH", "zurich|geneva|lausanne|basel"],
+      ["SK", "bratislava"],
+      ["EE", "tallinn"],
+      ["LV", "riga"],
+      ["LT", "vilnius"],
+      ["UA", "kyiv"],
+      ["RO", "bucharest"],
+      ["BG", "sofia"],
+      ["RS", "belgrade"],
+      ["HR", "zagreb"],
+      ["SI", "ljubljana"],
+      ["BA", "sarajevo"],
+      ["GE", "tbilisi"],
+      ["LB", "beirut"],
+      ["EG", "cairo"],
+      ["MA", "casablanca"],
+      ["SN", "dakar"],
+      ["GH", "accra"],
+      ["IN", "mumbai|delhi|bangalore"],
+      ["TH", "bangkok"],
+      ["ID", "jakarta"],
+      ["PH", "manila"],
+      ["SG", "singapore"],
+      ["HK", "hong kong"],
+      ["TW", "taipei"],
+      ["MY", "kuala lumpur"],
+      ["VN", "hanoi"],
+      ["NZ", "auckland|wellington"],
+      ["AU", "melbourne|sydney|perth|brisbane"],
+      ["CA", "montreal|toronto|vancouver|calgary|ottawa"],
+      ["JP", "tokyo|osaka"],
+      ["KR", "seoul"],
+      ["CN", "shanghai"],
+      ["MX", "mexico city|guadalajara|monterrey"],
+      ["CO", "bogota|medellin"],
+      ["AR", "buenos aires"],
+      ["BR", "sao paulo|rio de janeiro"],
+      ["CL", "santiago"],
+      ["PE", "lima"],
+      ["CU", "havana"],
+      ["PR", "san juan"],
+      ["EC", "quito"],
+      ["UY", "montevideo"],
+    ] as [string, string][]
+  ).flatMap(([iso, names]) =>
+    names.split("|").map((n) => [normalizeName(n), iso] as const),
+  ),
+);
+
+/** Countries by name, for a candidate that names one instead of a city. */
+const COUNTRY_NAMES: Record<string, string> = Object.fromEntries(
+  (
+    [
+      ["US", "united states|united states of america|usa|america"],
+      ["GB", "united kingdom|uk|england|scotland|wales|great britain|britain"],
+      ["DE", "germany|deutschland"], ["FR", "france"], ["IT", "italy|italia"],
+      ["ES", "spain|espana"], ["PT", "portugal"], ["NL", "netherlands|holland"],
+      ["BE", "belgium"], ["CH", "switzerland"], ["AT", "austria"], ["IE", "ireland"],
+      ["SE", "sweden"], ["NO", "norway"], ["DK", "denmark"], ["FI", "finland"],
+      ["PL", "poland"], ["GR", "greece"], ["TR", "turkey"], ["JP", "japan"],
+      ["AU", "australia"], ["CA", "canada"], ["MX", "mexico"], ["BR", "brazil"],
+      ["AR", "argentina"], ["ZA", "south africa"], ["IL", "israel"],
+    ] as [string, string][]
+  ).flatMap(([iso, names]) => names.split("|").map((n) => [normalizeName(n), iso] as const)),
+);
 
 /** Longest first, so "new york city" wins over "new york" over "york". */
 const PLACES_BY_LENGTH = [...PLACES].sort((a, b) => b.length - a.length);
@@ -351,6 +501,106 @@ export function placesMentioned(...texts: (string | null | undefined)[]): string
     if (hay.grams.has(key) && !found.includes(key)) found.push(key);
   }
   return found;
+}
+
+/**
+ * Every normalised name a country goes by in this scene, for the two that
+ * have several: `US` is also "united states", "usa" and "america". Others are
+ * their own name only, which the caller already has.
+ */
+export function countryAliases(iso2: string): string[] {
+  const code = iso2.toUpperCase() === "GB" ? "uk" : iso2.toLowerCase();
+  return REGION_ALIASES[code] ? [code, ...REGION_ALIASES[code]!] : [];
+}
+
+/** The ISO country a curated place is in, when we know. */
+export function countryOfPlace(place: string): string | null {
+  return PLACE_COUNTRY[compact(place)] ?? null;
+}
+
+/** Countries named, or implied by a curated city, in a text: `["PT"]` for "Lisbon-based". */
+export function countriesIn(...texts: (string | null | undefined)[]): string[] {
+  const hay = haystackOf(texts);
+  const found = new Set<string>();
+  for (const place of placesMentioned(...texts)) {
+    const iso = PLACE_COUNTRY[place];
+    if (iso) found.add(iso);
+  }
+  for (const [name, iso] of Object.entries(COUNTRY_NAMES)) {
+    if (hay.grams.has(name)) found.add(iso);
+  }
+  return [...found];
+}
+
+/** The display form of a curated place key: "newyork" is not what a person reads. */
+const PLACE_DISPLAY = new Map<string, string>(PLACES.map((p) => [compact(p), p] as const));
+
+export function placeDisplay(key: string): string {
+  const plain = PLACE_DISPLAY.get(compact(key)) ?? key;
+  if (/^(?:nyc|usa|uk)$/i.test(plain)) return plain.toUpperCase();
+  return plain.replace(/\b([a-z])/g, (m) => m.toUpperCase());
+}
+
+/** What a bio says about the relation between the artist and one place. */
+export type PlaceRole = "based" | "moved" | "origin" | "mentioned";
+
+export interface PlaceMention {
+  /** Normalised key, as `placesMentioned` returns. */
+  place: string;
+  role: PlaceRole;
+  /** Where in the text, so a later claim can outrank an earlier one. */
+  at: number;
+}
+
+const BASED_BEFORE =
+  /(?:based|living|lives|live|residing|resides|resident|settled|home|now|currently)\s+(?:(?:out of|in|at|near)\s+)?$/;
+const MOVED_BEFORE = /(?:moved|relocated|moving|migrated|returned|went)\s+(?:back\s+)?(?:to|in)\s+$/;
+const ORIGIN_BEFORE =
+  /(?:born|raised|grew up|brought up|from|native of|hails from|originally from|originally|roots in|bred)\s+(?:and\s+(?:raised|bred|brought up)\s+)?(?:in|by|from)?\s*$/;
+const BASED_AFTER = /^\s*[-–]?\s*(?:based|resident|dwelling|bound)\b/;
+const ORIGIN_AFTER = /^\s*[-–]?\s*(?:born|raised|native|bred)\b/;
+
+/**
+ * Every curated place a text names, with how the text uses it. Plain words
+ * around the mention decide: "based in Lisbon", "Lisbon-based" and "currently
+ * residing in Brooklyn" say where someone lives; "born in Ohio" and "Paris-born"
+ * say where they are from; "moved to Berlin" says where they went, not that
+ * they are still there. Anything else is a mention and nothing more.
+ *
+ * Reads a lowercased, accent-stripped copy, so "Zürich" and "zurich" are one.
+ */
+export function placeMentions(text: string | null | undefined): PlaceMention[] {
+  if (!text) return [];
+  const translit: Record<string, string> = { ø: "o", æ: "ae", œ: "oe", ß: "ss", ł: "l", đ: "d", ð: "d", þ: "th", ħ: "h", ı: "i" };
+  const plain = text
+    .toLowerCase()
+    .replace(/[øæœßłđðþħı]/g, (c) => translit[c] ?? c)
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "");
+  const out: PlaceMention[] = [];
+  const taken: [number, number][] = [];
+  for (const place of PLACES_BY_LENGTH) {
+    const re = new RegExp(`(?<![a-z0-9])${place.replace(/ /g, "\\s+")}(?![a-z0-9])`, "g");
+    for (const m of plain.matchAll(re)) {
+      const at = m.index ?? 0;
+      const end = at + m[0].length;
+      // "new york city" was found first; "new york" inside it is the same mention.
+      if (taken.some(([s0, e0]) => at >= s0 && end <= e0)) continue;
+      taken.push([at, end]);
+      const before = plain.slice(Math.max(0, at - 48), at);
+      const after = plain.slice(end, end + 24);
+      const role: PlaceRole =
+        ORIGIN_BEFORE.test(before) || ORIGIN_AFTER.test(after)
+          ? "origin"
+          : BASED_BEFORE.test(before) || BASED_AFTER.test(after)
+            ? "based"
+            : MOVED_BEFORE.test(before)
+              ? "moved"
+              : "mentioned";
+      out.push({ place: compact(place), role, at });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
 }
 
 // ─── Evidence terms ─────────────────────────────────────────────────────────
@@ -537,6 +787,43 @@ export function isCorroborated(
 
 // ─── Building a context ─────────────────────────────────────────────────────
 
+/** The same for RA's `instagram` field: a profile URL, `@name` or a bare name. */
+export function instagramHandleFrom(raw: string | null | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  if (/instagram\.com\//i.test(value)) return firstHandle(value, HANDLE_PATTERNS.instagram);
+  const bare = value.replace(/^@/, "");
+  return /^[a-zA-Z0-9_.]{2,30}$/.test(bare) && !RESERVED_HANDLES.has(bare.toLowerCase()) ? bare : null;
+}
+
+/**
+ * What a two-letter name suffix such as RA's "(NY)" or "(US)" says about where
+ * an artist is: a region RA's own bios abbreviate, or an ISO country. The
+ * number in "(2)" says nothing and returns null. A tiebreaker RA chose, so the
+ * caller gives it medium confidence at best.
+ */
+export function suffixPlace(
+  code: string,
+): { name: string; kind: "region" | "country"; iso2: string | null } | null {
+  const key = code.trim().toLowerCase();
+  if (!/^[a-z]{2}$/.test(key)) return null;
+  const region = REGIONS[key];
+  if (region) {
+    const display = region.aliases[0] ?? key;
+    if (key === "us") return { name: "United States", kind: "country", iso2: "US" };
+    if (key === "uk") return { name: "United Kingdom", kind: "country", iso2: "GB" };
+    return { name: placeDisplay(display), kind: "region", iso2: key === "ny" || key === "la" || key === "sf" || key === "dc" ? "US" : null };
+  }
+  if (["dj", "mc", "vs", "ii", "iv", "jr", "sr"].includes(key)) return null;
+  try {
+    const name = new Intl.DisplayNames(["en"], { type: "region" }).of(key.toUpperCase());
+    if (name && name.toLowerCase() !== key) return { name, kind: "country", iso2: key.toUpperCase() };
+  } catch {
+    // Not a region code.
+  }
+  return null;
+}
+
 /**
  * Reads a SoundCloud handle out of whatever RA's structured `soundcloud` field
  * holds, which is not something we have seen: a URL, `@name` or a bare name are
@@ -711,7 +998,14 @@ export function contradictsOrigin(
 ): boolean {
   const origin = context.origin?.places ?? [];
   if (!origin.some((p) => !COUNTRY_LEVEL.has(p) && PLACE_KEYS.has(p))) {
-    return false;
+    // No city to hold the candidate to. A country can still be: an artist RA
+    // places in Italy is not the account that says it is in Brooklyn, though
+    // one RA places in the US is not contradicted by Miami.
+    const known = context.origin?.countries ?? [];
+    if (known.length === 0) return false;
+    const theirs = countriesIn(candidate.description, candidate.city);
+    if (theirs.length === 0) return false;
+    return theirs.every((iso) => !known.includes(iso));
   }
   const mentioned = placesMentioned(candidate.description, candidate.city);
   if (mentioned.length === 0) return false;
@@ -738,6 +1032,7 @@ function countryAgrees(context: ArtistContext, candidate: CandidateProfile): boo
  * | country conflicts (soft — DJs relocate) | -4 |
  * | city is one of the artist's places | +5 |
  * | context terms echoed, capped | +min(hits, 4) |
+ * | names a known label, party or show (dossier) | +2 each, up to +6 |
  * | names only places outside the artist's origin | -4 |
  * | permalink is exactly the artist's name | +3 |
  * | follower count, log-scaled | up to +3 |
@@ -763,6 +1058,15 @@ export function scoreCandidate(
   }
 
   score += Math.min(contextScore(context, candidate.description, candidate.city), 4);
+  // A description that names a label, a party or a radio show we know the DJ
+  // is tied to says more than a place does: two Cosmos can share a city, not a
+  // label.
+  const affiliations = context.affiliations ?? [];
+  if (affiliations.length > 0 && candidate.description) {
+    const hay = haystackOf([candidate.description, candidate.city]);
+    const named = affiliations.filter((term) => hay.grams.has(compact(term))).length;
+    score += Math.min(named * 2, 6);
+  }
   if (contradictsOrigin(context, candidate)) score -= 4;
 
   const self = normalizeName(artistName);

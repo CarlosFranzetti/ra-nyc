@@ -376,7 +376,7 @@ describe("isStaleRow (B2)", () => {
   });
 
   it("keeps the ninety days for a row resolved after the epoch", () => {
-    const resolved = "2026-11-20T12:00:00Z";
+    const resolved = "2026-11-30T12:00:00Z";
     const day = 24 * 3_600_000;
     const base = Date.parse(resolved);
     expect(isStaleRow({ link_source: "auto", sets: some, resolved_at: resolved }, base + 30 * day)).toBe(false);
@@ -611,7 +611,7 @@ describe("RA artist queries (B5)", () => {
     const logged = warn.mock.calls.filter((c) => c[0] === "[ra] artist query");
     // One line per rejected field, each carrying RA's own message.
     expect(logged.map((c) => c[1])).toEqual(
-      expect.arrayContaining(["country { name urlCode }", "biography", "soundcloud"]),
+      expect.arrayContaining(["country { name urlCode }", "biography { blurb content }", "soundcloud"]),
     );
     expect(String(logged[0]![2])).toContain("Cannot query field");
   });
@@ -660,16 +660,6 @@ describe("RA artist queries (B5)", () => {
     const bio = (await resolveRa("1")).biography;
     expect(bio).toContain("Brooklyn-based & busy.");
     expect(bio).not.toContain("<p>");
-  });
-
-  it("reads the biography as a plain string", async () => {
-    stubUpstream([
-      raRoute({
-        contentUrl: { contentUrl: "/dj/x" },
-        biography: { biography: "  A scalar bio.  " },
-      }),
-    ]);
-    expect((await resolveRa("1")).biography).toBe("A scalar bio.");
   });
 
   it("falls back to the blurb when there is no content", async () => {
@@ -872,7 +862,7 @@ describe("origin-aware account choice (B6)", () => {
       const calls = stubUpstream([
         raRoute({
           contentUrl: { contentUrl: "/dj/x" },
-          biography: { biography: "Releases on soundcloud.com/some-label and more." },
+          ...bioFrom("Releases on soundcloud.com/some-label and more."),
         }),
         [
           "api-v2.soundcloud.com/resolve",
@@ -891,7 +881,7 @@ describe("origin-aware account choice (B6)", () => {
       const calls = stubUpstream([
         raRoute({
           contentUrl: { contentUrl: "/dj/x" },
-          biography: { biography: "More at soundcloud.com/cosmo-official" },
+          ...bioFrom("More at soundcloud.com/cosmo-official"),
         }),
         [
           "api-v2.soundcloud.com/resolve",
