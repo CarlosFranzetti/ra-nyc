@@ -26,6 +26,28 @@ on `/api/artist` (touches the bearer check, so it gets its own reviewed
 change); `load()` on the Mixcloud and Archive adapters; fuzzy-4 matching;
 relevance tiers; non-Latin names; a Skip affordance for an unplayable set.
 
+### Decided by the owner, 2026-11-29 — later, not now
+
+- **Favourites that follow you between devices — P2.** Favourites (venues,
+  DJs, sets, events) are stored on the phone only for now. Sync needs a
+  sign-in (an email link or a passkey), a small table and a migration, and it
+  would be the first personal data this app holds; that is why it waits. The
+  on-device format is versioned so a later sync can adopt it.
+- **Real SoundCloud likes and follows — P3, possibly.** For now a favourite
+  set carries an "Open in SoundCloud" link. A real like from inside the app
+  needs three things only the owner can provide: an Artist Pro subscription
+  (SoundCloud's app registration is self-serve for Artist Pro holders as of
+  May 2026), an app registered with SoundCloud, and its client secret in
+  Vercel's environment (never behind `VITE_`). The token exchange must happen
+  on the server, and SoundCloud's terms require every like to be a deliberate
+  tap. Mixcloud's API allows favourites and follows on similar terms.
+- **Saving to RA — not possible, not planned.** RA publishes no way for
+  another app to mark an event or follow an artist on a user's account, and
+  this app does not log in to RA for anyone. The owner chose favouriting in
+  this app over a calendar export or a new RA link.
+
+Sources for all three are in `docs/agent-transcript-2026-11-29.md`.
+
 ### From the 2026-11-18 round — what shipped and what was left
 
 Shipped: the resolver that finds sets on other people's channels, the player
