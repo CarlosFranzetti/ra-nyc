@@ -2842,6 +2842,24 @@ weeks earlier and it was filed as a question. Both maps use OpenStreetMap's
 tiles now. A report that makes no sense is a report about something nobody
 has looked at yet.
 
+### 3.x · Round four: the DJ dossier
+
+2026-11-29. The owner: check DJs for location and affiliations *before* searching
+SoundCloud, be more accurate, and keep it in the database. `api/_lib/dossier.ts`
+builds one record per RA artist (based in, from, affiliations, names, handles,
+each with source and confidence) from RA's fields, the biography and our own
+index, **before** any SoundCloud request. It is stored in `artist_dossier`
+(migration 0008, optional: detected with `to_regclass`, rebuilt in memory
+without it; `/api/health` reports it). Lifetime 180 days (30 when RA had no bio
+or labels, 1 day when RA answered in part); `DOSSIER_VERSION` retires them.
+RA is asked 3 questions (was 6; the scalar `biography` always failed) and none
+inside a dossier's life. Nothing is written unless RA's own name for the id
+agrees with the requested name. `ARTIST_RULES_VERSION` (`api/_lib/rulesVersion.ts`)
+is in the edge cache key (`&v=`); bump it with `RESOLVER_EPOCH`/`DOSSIER_VERSION`.
+RA's `area` is where they *were* when it conflicts with their resident country.
+Learned items (an account's words, radio channels of kept sets) are `low`, help
+keep tracks, and never confirm an account.
+
 ### 3.x · Slow is not dead
 
 2026-11-22. "There are some issues with streaming SoundCloud mixes." No set,

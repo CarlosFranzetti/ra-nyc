@@ -16,3 +16,6 @@ dist
 *.zip
 *.tar.gz
 *.tgz
+
+# Agent worktrees made by the session harness; never part of the app.
+.claude/worktrees/

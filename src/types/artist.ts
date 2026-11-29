@@ -33,6 +33,8 @@ export interface ArtistLink {
 export interface ArtistDetails {
   id: string;
   name: string;
+  /** Null without a database, before migration 0008, or for a row saved before dossiers. */
+  dossier?: ArtistDossier | null;
   mixcloudUser: string | null;
   mixcloudUrl: string | null;
   soundcloudUser: string | null;
@@ -51,3 +53,22 @@ export const PROVIDER_LABELS: Record<SetProvider, string> = {
   mixcloud: "Mixcloud",
   archive: "Internet Archive",
 };
+
+/**
+ * Who the resolver worked out this DJ is before it asked SoundCloud anything:
+ * the public summary of the server's dossier (`api/_lib/dossier.ts`).
+ */
+export interface ArtistDossier {
+  /** "Lisbon", or a country when that is all anything says. */
+  basedIn: string | null;
+  basedInConfidence: "high" | "medium" | "low" | null;
+  /** At most four, strongest first. */
+  affiliations: { name: string; kind: string }[];
+  /** Ready to print under the name: "Lisbon · Tresydos, oDYSea". */
+  line: string | null;
+  aliases: string[];
+  account: { platform: "soundcloud"; handle: string | null; confirmed: boolean; reasons: string[] } | null;
+  complete: boolean;
+  builtAt: string;
+}
+
