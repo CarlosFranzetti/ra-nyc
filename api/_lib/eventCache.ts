@@ -672,6 +672,12 @@ async function coverage(options: {
 export interface ArtistAppearance {
   title: string;
   venue: string;
+  /** RA's area for the venue ("New York"); absent from rows read by older callers. */
+  area?: string;
+  /** The night it starts, `YYYY-MM-DD`. */
+  date?: string;
+  /** Everyone else billed on the night, so the dossier can see who they keep playing with. */
+  coArtists?: { id: string; name: string }[];
 }
 
 /**
@@ -695,16 +701,36 @@ export async function artistAppearances(options: {
 
   try {
     const rows = (await sql.query(
-      `select title, venue_name
+      `select title, venue_name, venue_area, event_date::text as event_date, artists
          from event_cache
         where area_id = $1 and artists @> $2::jsonb
         order by event_date desc
         limit $3`,
-      [options.areaId, JSON.stringify([{ id: options.artistId }]), options.limit ?? 30],
-    )) as unknown as { title?: unknown; venue_name?: unknown }[];
+      [options.areaId, JSON.stringify([{ id: options.artistId }]), options.limit ?? 60],
+    )) as unknown as {
+      title?: unknown;
+      venue_name?: unknown;
+      venue_area?: unknown;
+      event_date?: unknown;
+      artists?: unknown;
+    }[];
     return (Array.isArray(rows) ? rows : [])
       .filter((row) => typeof row?.title === "string" && typeof row?.venue_name === "string")
-      .map((row) => ({ title: row.title as string, venue: row.venue_name as string }));
+      .map((row) => ({
+        title: row.title as string,
+        venue: row.venue_name as string,
+        ...(typeof row.venue_area === "string" && row.venue_area ? { area: row.venue_area } : {}),
+        ...(typeof row.event_date === "string" ? { date: row.event_date.slice(0, 10) } : {}),
+        ...(Array.isArray(row.artists)
+          ? {
+              coArtists: (row.artists as { id?: unknown; name?: unknown }[])
+                .filter(
+                  (a) => a && typeof a.id === "string" && typeof a.name === "string" && a.id !== options.artistId,
+                )
+                .map((a) => ({ id: a.id as string, name: a.name as string })),
+            }
+          : {}),
+      }));
   } catch (error) {
     console.warn("[eventCache] artist appearances read failed", error);
     return [];

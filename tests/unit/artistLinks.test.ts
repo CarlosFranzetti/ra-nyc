@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanBioText,
   evidenceQueries,
-  getArtistLinks,
+  getArtistLinks as resolveArtistLinks,
   indexEvidence,
   isBannedUrl,
   isCommonName,
@@ -239,12 +239,28 @@ function raSelection(init?: { body?: string }): string {
   return query.match(/artist\(id: \$id\) \{ (.*) \} \}$/)?.[1] ?? "";
 }
 
+/**
+ * What RA calls each id: the name a test asked for, unless it says otherwise.
+ * A resolve is only remembered when RA agrees with the name in the request, so a
+ * stub that never named anyone would make every test about caching a test
+ * about nothing.
+ */
+const raNames = new Map<string, string>();
+const getArtistLinks = (id: string, name: string, options?: { refresh?: boolean }) => {
+  if (!raNames.has(id)) raNames.set(id, name);
+  return resolveArtistLinks(id, name, options);
+};
+
 /** RA stub: answers each selection from `fields`, or errors if it is absent. */
 function raRoute(fields: Record<string, unknown>): [string, Handler] {
   return [
     "ra.co/graphql",
     (_url, init) => {
       const selection = raSelection(init);
+      const id = String(JSON.parse(init?.body ?? "{}").variables?.id ?? "");
+      if (selection === "name" && !("name" in fields) && raNames.has(id)) {
+        return { data: { artist: { name: raNames.get(id) } } };
+      }
       if (selection in fields) {
         const value = fields[selection];
         // A function stands for a whole response (e.g. a 429).
@@ -277,6 +293,7 @@ beforeEach(() => {
   sql.state.writes = 0;
   sql.state.index = [];
   sql.state.written = [];
+  raNames.clear();
   vi.stubEnv("SOUNDCLOUD_CLIENT_ID", "test-client-id");
   vi.stubEnv("SOUNDCLOUD_CLIENT_SECRET", "");
   // Every resolve logs one line per RA field it guessed wrong; that is the
@@ -376,7 +393,7 @@ describe("isStaleRow (B2)", () => {
   });
 
   it("keeps the ninety days for a row resolved after the epoch", () => {
-    const resolved = "2026-11-20T12:00:00Z";
+    const resolved = "2026-11-30T12:00:00Z";
     const day = 24 * 3_600_000;
     const base = Date.parse(resolved);
     expect(isStaleRow({ link_source: "auto", sets: some, resolved_at: resolved }, base + 30 * day)).toBe(false);
@@ -611,7 +628,7 @@ describe("RA artist queries (B5)", () => {
     const logged = warn.mock.calls.filter((c) => c[0] === "[ra] artist query");
     // One line per rejected field, each carrying RA's own message.
     expect(logged.map((c) => c[1])).toEqual(
-      expect.arrayContaining(["country { name urlCode }", "biography", "soundcloud"]),
+      expect.arrayContaining(["country { name urlCode }", "biography { blurb content }", "soundcloud"]),
     );
     expect(String(logged[0]![2])).toContain("Cannot query field");
   });
@@ -660,16 +677,6 @@ describe("RA artist queries (B5)", () => {
     const bio = (await resolveRa("1")).biography;
     expect(bio).toContain("Brooklyn-based & busy.");
     expect(bio).not.toContain("<p>");
-  });
-
-  it("reads the biography as a plain string", async () => {
-    stubUpstream([
-      raRoute({
-        contentUrl: { contentUrl: "/dj/x" },
-        biography: { biography: "  A scalar bio.  " },
-      }),
-    ]);
-    expect((await resolveRa("1")).biography).toBe("A scalar bio.");
   });
 
   it("falls back to the blurb when there is no content", async () => {
@@ -872,7 +879,7 @@ describe("origin-aware account choice (B6)", () => {
       const calls = stubUpstream([
         raRoute({
           contentUrl: { contentUrl: "/dj/x" },
-          biography: { biography: "Releases on soundcloud.com/some-label and more." },
+          ...bioFrom("Releases on soundcloud.com/some-label and more."),
         }),
         [
           "api-v2.soundcloud.com/resolve",
@@ -891,7 +898,7 @@ describe("origin-aware account choice (B6)", () => {
       const calls = stubUpstream([
         raRoute({
           contentUrl: { contentUrl: "/dj/x" },
-          biography: { biography: "More at soundcloud.com/cosmo-official" },
+          ...bioFrom("More at soundcloud.com/cosmo-official"),
         }),
         [
           "api-v2.soundcloud.com/resolve",
