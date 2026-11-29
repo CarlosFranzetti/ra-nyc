@@ -88,7 +88,9 @@ export type AffiliationKind =
   | "radio"
   | "agency"
   | "venue"
-  | "named";
+  | "named"
+  /** Another artist the biography mentions: a collaborator or a hero, not a tie. */
+  | "associate";
 
 export interface PlaceItem {
   /** Display form: "Lisbon", "Portugal". */
@@ -128,6 +130,8 @@ export interface HandleItem {
 
 /** What RA said, kept so a dossier within its lifetime needs no RA request at all. */
 export interface RaSnapshot {
+  /** RA's own name for the id. What a request's `name` is checked against. */
+  name: string | null;
   url: string | null;
   biography: string | null;
   residentCountry: RaOrigin | null;
@@ -201,6 +205,7 @@ const KIND_WEIGHT: Record<AffiliationKind, number> = {
   agency: 3,
   named: 3,
   venue: 2,
+  associate: 1,
 };
 
 /** Higher is stronger. Confidence first, then what kind of thing, then how often. */
@@ -208,18 +213,28 @@ export function affiliationRank(a: Affiliation): number {
   return CONFIDENCE_WEIGHT[a.confidence] + KIND_WEIGHT[a.kind] + Math.min(a.count ?? 0, 5);
 }
 
-/** What kind of thing a named term is, from the words around it in the bio. */
+/**
+ * What kind of thing a named term is, from the few words either side of it in
+ * the bio. Tight on purpose: a window of a sentence called Ron Hardy a radio
+ * show because "radio" was somewhere near. "with Wata Igarashi" and "influences
+ * such as Miles Davis" are other artists, not ties.
+ */
 export function classifyAffiliation(term: string, bio: string | null | undefined): AffiliationKind {
   if (!bio) return "named";
   const at = bio.toLowerCase().indexOf(term.toLowerCase());
   if (at < 0) return "named";
-  const window = bio.slice(Math.max(0, at - 60), at + term.length + 40).toLowerCase();
-  if (/\b(?:label|imprint|sub[- ]label|released? on|releases? on|records?|recordings?)\b/.test(window)) return "label";
-  if (/\b(?:radio|podcast|fm|broadcast|show)\b/.test(window)) return "radio";
-  if (/\b(?:resident|residency)\b/.test(window)) return "residency";
-  if (/\b(?:crew|collective|family|soundsystem)\b/.test(window)) return "crew";
-  if (/\b(?:agency|booking|bookings|management|represented|managed)\b/.test(window)) return "agency";
-  if (/\b(?:party|parties|night|nights|series|platform|founder|co-founder|founded|promoter)\b/.test(window)) return "party";
+  const before = bio.slice(Math.max(0, at - 36), at).toLowerCase();
+  const after = bio.slice(at + term.length, at + term.length + 28).toLowerCase();
+  const near = `${before} ${after}`;
+  if (/\b(?:with|alongside|opened for|opening for|including|such as|featuring|feat\.?|ft\.?|influenced by|inspired by|mentored by|taught by|heroes like|artists like|like)\s*$/.test(before)) {
+    return "associate";
+  }
+  if (/\b(?:label|imprint|sub[- ]label|released? on|releases? on)\s+(?:for\s+|called\s+|named\s+)?$/.test(before) || /^[\s']*(?:s\s+)?(?:imprint|label|records|recordings)\b/.test(after)) return "label";
+  if (/\b(?:radio|podcast|broadcast)\b/.test(near) || /^\s*(?:radio|fm)\b/.test(after)) return "radio";
+  if (/\b(?:resident|residency)\b/.test(before)) return "residency";
+  if (/\b(?:crew|collective|family|soundsystem)\b/.test(near)) return "crew";
+  if (/\b(?:agency|booking|bookings|management|represented|managed)\b/.test(before)) return "agency";
+  if (/\b(?:founder|co-founder|founded|promoter|runs|host)\b/.test(before) || /^\s*(?:parties|party|nights?|series|platform)\b/.test(after)) return "party";
   return "named";
 }
 
@@ -319,7 +334,12 @@ export function dossierTerms(affiliations: Affiliation[], max = MAX_TERMS): stri
  * what a label cannot.
  */
 export function queryTerms(affiliations: Affiliation[], count: number): string[] {
-  const usable = affiliations.filter((a) => fold(a.name).length >= 4);
+  return pickVaried(affiliations, count).map((a) => a.name);
+}
+
+/** The same choice, as the items: used for the search terms and for the line under a name. */
+function pickVaried(affiliations: Affiliation[], count: number): Affiliation[] {
+  const usable = affiliations.filter((a) => fold(a.name).length >= 4 && a.kind !== "associate");
   const picked: Affiliation[] = [];
   const take = (pick: (a: Affiliation) => boolean): void => {
     const found = usable.find((a) => !picked.includes(a) && pick(a));
@@ -329,7 +349,7 @@ export function queryTerms(affiliations: Affiliation[], count: number): string[]
   take((a) => a.kind === "radio");
   take((a) => a.kind === "venue" && (a.count ?? 0) >= 2);
   for (const a of usable) if (picked.length < count && !picked.includes(a)) picked.push(a);
-  return picked.map((a) => a.name);
+  return picked;
 }
 
 // ─── Places ─────────────────────────────────────────────────────────────────
@@ -386,12 +406,21 @@ function placesFor(
   // A later claim in a biography is a more recent one: "moved to Berlin ... Based
   // in Lisbon since 2018". Read last to first.
   for (const m of [...mentions].reverse()) if (m.role === "based") based.push(cityItem(m.place, "ra-bio", "high"));
+  const homeArea: PlaceItem[] = [];
   if (ra.area) {
     const [key] = placesMentioned(ra.area);
-    // RA's area is the DJ's home area at the time they filled the profile in; it
-    // is often a country's worth stale (Penelope's says Paris, she lives in
-    // Lisbon), so it ranks below what the biography says.
-    if (key) based.push(cityItem(key, "ra-field", "medium"));
+    if (key) {
+      // RA's area is the DJ's home area when they filled the profile in. Where
+      // it is in another country from RA's own resident country it is where
+      // they were, not where they are (Penelope's says Paris, RA says she
+      // lives in Portugal): kept as where they are from, and never as where
+      // they are based.
+      const area = { ...cityItem(key, "ra-field", "medium"), name: ra.area };
+      const iso = area.iso2;
+      if (iso && ra.residentCountry?.iso2 && iso !== ra.residentCountry.iso2) {
+        homeArea.push({ ...area, confidence: "low" });
+      } else based.push(area);
+    }
   }
   for (const m of [...mentions].reverse()) if (m.role === "moved") based.push(cityItem(m.place, "ra-bio", "medium"));
   const named = [...new Set(mentions.filter((m) => m.role === "mentioned").map((m) => m.place))];
@@ -403,6 +432,7 @@ function placesFor(
     if (place) based.push({ ...place, source: "ra-name", confidence: "medium" });
   }
 
+  origin.push(...homeArea);
   if (ra.homeCountry && ra.homeCountry.iso2 !== ra.residentCountry?.iso2) {
     const item = countryItem(ra.homeCountry, "ra-field", "high");
     if (item) origin.push(item);
@@ -503,12 +533,16 @@ export function buildDossier(input: BuildInput): Dossier {
     source: "ra-field" as const,
     confidence: "high" as const,
   }));
-  const fromBio: Affiliation[] = bioEvidence(name, ra.biography).map((term) => ({
-    name: term,
-    kind: classifyAffiliation(term, ra.biography),
-    source: "ra-bio" as const,
-    confidence: "medium" as const,
-  }));
+  const fromBio: Affiliation[] = bioEvidence(name, ra.biography).map((term) => {
+    const kind = classifyAffiliation(term, ra.biography);
+    return {
+      name: term,
+      kind,
+      source: "ra-bio" as const,
+      // Another artist's name beside theirs says little about who they are.
+      confidence: kind === "associate" ? ("low" as const) : ("medium" as const),
+    };
+  });
   const fromIndex = indexAffiliations(name, input.appearances);
   const affiliations = mergeAffiliations([fromRa, fromBio, fromIndex, learned.affiliations], self);
 
@@ -639,9 +673,20 @@ export interface DossierSummary {
 const SUMMARY_AFFILIATIONS = 4;
 
 export function summarizeDossier(d: Dossier): DossierSummary {
-  const shown = d.affiliations
-    .filter((a) => !a.private && (a.confidence !== "low" || a.source === "sets" || (a.count ?? 0) >= 2))
-    .slice(0, SUMMARY_AFFILIATIONS);
+  // Only what is safe to say to a stranger and is a tie: a label RA lists, a
+  // party, show or residency the biography names as such, a venue or party the
+  // index has seen them at twice, a radio channel a set came from. A bare
+  // capitalised name in a biography is evidence for matching and nothing more.
+  const shown = pickVaried(
+    d.affiliations.filter((a) => {
+      if (a.private || a.kind === "associate") return false;
+      if (a.source === "ra-field") return true;
+      if (a.source === "sets") return true;
+      if (a.source === "index") return (a.count ?? 0) >= 2;
+      return a.source === "ra-bio" && a.kind !== "named";
+    }),
+    SUMMARY_AFFILIATIONS,
+  );
   const place = d.based.find((p) => p.confidence !== "low" && p.kind !== "country") ?? d.based[0] ?? null;
   const line = [place?.name, shown.map((a) => a.name).join(", ")].filter(Boolean).join(" · ");
   const chosen = d.selection?.soundcloud ?? null;

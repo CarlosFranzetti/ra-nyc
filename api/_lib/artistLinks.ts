@@ -948,6 +948,7 @@ async function resolveSoundcloud(
   name: string,
   context: ArtistContext,
   signal?: AbortSignal,
+  verdict?: PersistVerdict,
 ): Promise<Resolved<SoundcloudResult>> {
   const mode = soundcloudMode();
   if (mode === "off") return { value: null, degraded: false };
@@ -1444,6 +1445,9 @@ async function resolveSoundcloud(
   console.info("[sc] resolve", {
     artist: bare,
     mode,
+    // Whether this answer will be remembered, and if not why not: RA's own name
+    // for the id has to agree with the name asked for.
+    persist: verdict ? (verdict.persist ? "yes" : `no (${verdict.why})`) : "unchecked",
     // Requests actually sent, and what was dropped to stay inside the ten.
     requests: spent,
     dropped,
@@ -1871,6 +1875,14 @@ function readCountry(value: unknown): RaOrigin | null {
 }
 
 export interface RaArtist {
+  /** RA's own name for the id, when RA answered. */
+  name: string | null;
+  /**
+   * Whether RA could be asked who the id is: `ok` it said, `unknown` it
+   * answered and has no such artist, `unavailable` it could not be asked (or
+   * would not say). Only `ok` can let anything be written.
+   */
+  nameStatus: "ok" | "unknown" | "unavailable";
   url: string | null;
   biography: string | null;
   /** Only when RA exposed a country: where they live now, else where they are from. */
@@ -1909,7 +1921,7 @@ export interface RaArtist {
  * ever sends more than three.
  */
 const RA_GROUPS: string[][] = [
-  ["contentUrl", "country { name urlCode }", "residentCountry { name urlCode }", "area { name }"],
+  ["name", "contentUrl", "country { name urlCode }", "residentCountry { name urlCode }", "area { name }"],
   ["biography { blurb content }"],
   ["soundcloud", "instagram", "website", "bandcamp", "aliases", "labels { name }"],
 ];
@@ -1990,6 +2002,7 @@ export async function resolveRa(artistId: string, signal?: AbortSignal): Promise
   };
   await Promise.all(RA_GROUPS.map(runGroup));
 
+  const raName = trimmed(merged.name);
   const path = trimmed(merged.contentUrl);
   const biography = readBiography(merged.biography);
 
@@ -2002,6 +2015,8 @@ export async function resolveRa(artistId: string, signal?: AbortSignal): Promise
   const area = trimmed((merged.area as { name?: unknown } | null | undefined)?.name);
 
   return {
+    name: raName,
+    nameStatus: raName ? "ok" : missing.includes("name") ? "unavailable" : "unknown",
     url: path ? (path.startsWith("http") ? path : `https://ra.co${path}`) : null,
     biography,
     ...(origin ? { origin } : {}),
@@ -2332,11 +2347,54 @@ async function writeCached(links: ArtistLinks): Promise<void> {
   }
 }
 
+// ─── Who may write ──────────────────────────────────────────────────────────
+
+export interface PersistVerdict {
+  persist: boolean;
+  /** For the log: why a write was or was not allowed. */
+  why: "agrees" | "differs" | "unavailable" | "unknown-id";
+}
+
+/** The "(US)", "(2)" a name ends in, folded, or "" when it has none. */
+function disambiguator(name: string): string {
+  return fold(name.match(/\(([^)]*)\)\s*$/)?.[1] ?? "");
+}
+
+/**
+ * Whether the name a request carried is the name RA gives that id. The same
+ * test the matcher applies to a name everywhere else (case, accents and
+ * punctuation fold; RA's "(US)" and "(2)" are not part of the name), with one
+ * addition: when both carry a disambiguator and they differ, they are two
+ * different artists who share a name, which is exactly what the disambiguator
+ * is for.
+ */
+export function sameArtistName(requested: string, raName: string): boolean {
+  const a = fold(bareName(requested));
+  if (!a || a !== fold(bareName(raName))) return false;
+  const x = disambiguator(requested);
+  const y = disambiguator(raName);
+  return !x || !y || x === y;
+}
+
+/**
+ * Nothing is written, links or dossier, unless RA itself says the id belongs to
+ * the name that was asked for. `/api/artist` takes both from the caller, and
+ * what is resolved is stored under the id: without this, anyone could pin the
+ * wrong person's sets to a real artist, or make rows for ids that are not
+ * artists. The answer is still given; it is just not remembered.
+ */
+export function persistVerdict(requested: string, ra: Pick<RaSnapshot, "name">, status: RaArtist["nameStatus"]): PersistVerdict {
+  if (status === "unavailable") return { persist: false, why: "unavailable" };
+  if (!ra.name) return { persist: false, why: status === "unknown" ? "unknown-id" : "unavailable" };
+  return sameArtistName(requested, ra.name) ? { persist: true, why: "agrees" } : { persist: false, why: "differs" };
+}
+
 // ─── The dossier, at the edge of the resolver ───────────────────────────────
 
 /** What RA said, in the shape the dossier keeps it. */
 function snapshotOf(ra: RaArtist, now: number): RaSnapshot {
   return {
+    name: ra.name,
     url: ra.url,
     // Bounded: a stored dossier is read on every cached artist view.
     biography: ra.biography ? ra.biography.slice(0, 6_000) : null,
@@ -2537,6 +2595,7 @@ export async function getArtistLinks(
     ]);
 
     let snapshot: RaSnapshot;
+    let nameStatus: RaArtist["nameStatus"] = "ok";
     let raDegraded = false;
     let complete = true;
     let missing: string[] = [];
@@ -2551,10 +2610,12 @@ export async function getArtistLinks(
       // so, so that nothing built from it is remembered as whole.
       snapshot = stored.dossier.ra;
       raDegraded = true;
+      nameStatus = "unavailable";
       complete = false;
       missing = raResult.missing;
     } else if (raResult) {
       snapshot = snapshotOf(raResult, Date.now());
+      nameStatus = raResult.nameStatus;
       raDegraded = raResult.degraded;
       complete = raResult.missing.length === 0;
       missing = raResult.missing;
@@ -2562,6 +2623,7 @@ export async function getArtistLinks(
       throw new Error("unreachable: neither a dossier nor an RA answer");
     }
 
+    const verdict = persistVerdict(name, snapshot, nameStatus);
     const dossierInput = {
       id: artistId,
       name,
@@ -2575,12 +2637,12 @@ export async function getArtistLinks(
     // Kept before SoundCloud is asked, so an outage there cannot lose it. An
     // incomplete one (RA answered in part) is kept for a day, never longer; one
     // built while RA was failing is not kept at all.
-    if (!fresh && !raDegraded) await writeDossier(dossier);
+    if (!fresh && !raDegraded && verdict.persist) await writeDossier(dossier);
     const context = contextFromDossier(dossier);
 
     const catalogueSignal = deadline(UPSTREAM_TIMEOUT_MS);
     const [soundcloudResult, mixcloudResult] = await Promise.all([
-      settle(resolveSoundcloud(name, context, catalogueSignal), "soundcloud"),
+      settle(resolveSoundcloud(name, context, catalogueSignal, verdict), "soundcloud"),
       settle(resolveMixcloud(name, context, catalogueSignal), "mixcloud"),
     ]);
     const soundcloud = soundcloudResult.value;
@@ -2679,7 +2741,7 @@ export async function getArtistLinks(
     // A degraded result is an answer with holes in it. Remembering it would
     // make the holes permanent: one 429 from SoundCloud used to leave an artist
     // with no sets until someone deleted the row by hand.
-    if (!degraded) {
+    if (!degraded && verdict.persist) {
       await writeCached(clean);
       await writeDossier(dossier);
     }

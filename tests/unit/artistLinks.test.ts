@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanBioText,
   evidenceQueries,
-  getArtistLinks,
+  getArtistLinks as resolveArtistLinks,
   indexEvidence,
   isBannedUrl,
   isCommonName,
@@ -239,12 +239,28 @@ function raSelection(init?: { body?: string }): string {
   return query.match(/artist\(id: \$id\) \{ (.*) \} \}$/)?.[1] ?? "";
 }
 
+/**
+ * What RA calls each id: the name a test asked for, unless it says otherwise.
+ * A resolve is only remembered when RA agrees with the name in the request, so a
+ * stub that never named anyone would make every test about caching a test
+ * about nothing.
+ */
+const raNames = new Map<string, string>();
+const getArtistLinks = (id: string, name: string, options?: { refresh?: boolean }) => {
+  if (!raNames.has(id)) raNames.set(id, name);
+  return resolveArtistLinks(id, name, options);
+};
+
 /** RA stub: answers each selection from `fields`, or errors if it is absent. */
 function raRoute(fields: Record<string, unknown>): [string, Handler] {
   return [
     "ra.co/graphql",
     (_url, init) => {
       const selection = raSelection(init);
+      const id = String(JSON.parse(init?.body ?? "{}").variables?.id ?? "");
+      if (selection === "name" && !("name" in fields) && raNames.has(id)) {
+        return { data: { artist: { name: raNames.get(id) } } };
+      }
       if (selection in fields) {
         const value = fields[selection];
         // A function stands for a whole response (e.g. a 429).
@@ -277,6 +293,7 @@ beforeEach(() => {
   sql.state.writes = 0;
   sql.state.index = [];
   sql.state.written = [];
+  raNames.clear();
   vi.stubEnv("SOUNDCLOUD_CLIENT_ID", "test-client-id");
   vi.stubEnv("SOUNDCLOUD_CLIENT_SECRET", "");
   // Every resolve logs one line per RA field it guessed wrong; that is the

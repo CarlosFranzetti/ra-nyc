@@ -6,6 +6,7 @@ import {
 } from "./_lib/artistLinks.js";
 import { isDbEnabled } from "./_lib/db.js";
 import type { DossierSummary } from "./_lib/dossier.js";
+import { ARTIST_RULES_VERSION, checkRulesVersion } from "./_lib/rulesVersion.js";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 
 export interface ArtistResponse extends ArtistLinks {
@@ -85,6 +86,12 @@ export default async function handler(
     if (name.length > MAX_NAME_LENGTH) {
       return send(res, 400, { error: "Query param `name` is too long" });
     }
+    // The rules version is part of the edge's cache key (see rulesVersion.ts). Any
+    // value but the current one is refused, so it cannot be used to bust the cache.
+    const rules = checkRulesVersion(url.searchParams.get("v"));
+    if (rules === "wrong") {
+      return send(res, 400, { error: `Query param \`v\` must be ${ARTIST_RULES_VERSION}` }, "no-store");
+    }
 
     const { links, degraded, dossier } = await getArtistLinks(id, name);
 
@@ -107,7 +114,9 @@ export default async function handler(
         soundcloud: soundcloudMode(),
         dossier,
       } satisfies ArtistResponse,
-      degraded
+      // An old client sends no version: its copies cannot be told from ones made
+      // under earlier rules, so they live minutes at the edge, not a week.
+      degraded || rules === "absent"
         ? "public, max-age=60, s-maxage=300"
         : "public, max-age=3600, s-maxage=604800, stale-while-revalidate=2592000",
     );

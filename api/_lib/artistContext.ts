@@ -617,6 +617,11 @@ const NOT_EVIDENCE = new Set([
   "september", "october", "november", "december", "monday", "tuesday",
   "wednesday", "thursday", "friday", "saturday", "sunday", "french", "german",
   "british", "american", "italian", "spanish", "dutch", "english", "european",
+  // Demonyms and regions that survive the proper-noun sweep and name nothing.
+  "parisian", "african", "asian", "latin", "brazilian", "portuguese", "japanese",
+  "chinese", "korean", "caribbean", "scandinavian", "nordic", "midwest", "mexican",
+  "russian", "polish", "turkish", "greek", "swedish", "belgian", "irish",
+  "scottish", "australian", "canadian", "eastcoast", "westcoast", "originating",
   // Roles and verbs a bio opens a sentence with.
   "founder", "founders", "cofounder", "curator", "promoter", "member", "owner",
   "host", "hosts", "based", "raised", "regular", "resident", "residents",
@@ -639,6 +644,15 @@ const GENERIC_WORDS = new Set([
   "theater", "gallery", "space", "garden", "rooftop", "basement", "terrace",
   "stage", "tour", "vol", "volume", "guest", "mixtape", "the", "and", "with",
   "world", "city", "underground", "audio", "productions", "entertainment",
+  // Genres and scenes: a title that carries the name and "ghetto tech" is no
+  // more the artist's than one that carries the name and "house".
+  "hiphop", "hip", "hop", "jungle", "percussion", "genres", "genre", "ghetto",
+  "tech", "afro", "deep", "soul", "funk", "jazz", "reggae", "dub", "dubstep",
+  "grime", "garage", "breaks", "breakbeat", "drum", "amapiano", "gqom",
+  "afrobeat", "cumbia", "reggaeton", "dancehall", "hardcore", "gabber",
+  "industrial", "minimal", "acid", "electro", "balearic", "experimental",
+  "vocal", "classic", "downtempo", "pop", "rock", "punk", "synth", "bossa",
+  "nova", "southern", "northern", "eastern", "western", "latin",
 ]);
 
 /**
@@ -694,6 +708,9 @@ export function bioEvidence(name: string, biography: string | null | undefined):
   for (const match of biography.matchAll(/\b[a-z]+[A-Z][A-Za-z]*\b/g)) push(mixed, match[0]);
 
   for (const match of biography.matchAll(PROPER_NOUN)) {
+    // "New York City" is a place; with its "New" taken for a sentence's first
+    // word it would be "York City", which is nothing.
+    if (PLACE_KEYS.has(compact(match[1] ?? ""))) continue;
     const words = (match[1] ?? "").split(/\s+/);
     // A capital that opened a sentence is not part of a name: "For Playful
     // Manners" is "Playful Manners" with a preposition in front.
