@@ -24,6 +24,7 @@ import {
   type RaSnapshot,
 } from "../../api/_lib/dossier.js";
 import { ARTIST_RULES_VERSION, checkRulesVersion } from "../../api/_lib/rulesVersion.js";
+import { ARTIST_RULES_VERSION as CLIENT_RULES_VERSION } from "../../src/hooks/useArtist";
 
 // ─── The database, as far as the dossier and the links row can tell ─────────
 
@@ -816,9 +817,20 @@ describe("WRITES: only when RA's own name for the id agrees with the request", (
 
 describe("EDGE: the rules version is part of the cache key", () => {
   it("accepts the current one, tolerates an old client, and refuses anything else", () => {
+    // `src` cannot import from `api`, so the client keeps its own copy.
+    expect(CLIENT_RULES_VERSION).toBe(ARTIST_RULES_VERSION);
     expect(checkRulesVersion(ARTIST_RULES_VERSION)).toBe("current");
     expect(checkRulesVersion(null)).toBe("absent");
-    expect(checkRulesVersion("3")).toBe("wrong");
+    // An older number is a phone still running last week's copy of the app:
+    // answered, with a short edge lifetime, never refused.
+    expect(checkRulesVersion("3")).toBe("absent");
+    expect(checkRulesVersion("1")).toBe("absent");
+    // Anything this build could never have issued is refused, so the
+    // parameter cannot mint cache keys.
+    expect(checkRulesVersion("5")).toBe("wrong");
+    expect(checkRulesVersion("03")).toBe("wrong");
+    expect(checkRulesVersion("0")).toBe("wrong");
+    expect(checkRulesVersion("99999")).toBe("wrong");
     expect(checkRulesVersion("")).toBe("wrong");
     expect(checkRulesVersion(`${ARTIST_RULES_VERSION}x`)).toBe("wrong");
   });

@@ -2,13 +2,24 @@ import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ArtistDetails } from "@/types/artist";
 
+/**
+ * The version of the rules `/api/artist` answers by: the client's copy of
+ * `ARTIST_RULES_VERSION` in `api/_lib/rulesVersion.ts`.
+ *
+ * It is in the URL because the edge keeps an artist's answer for a week and its
+ * cache key is the URL; without it, a DJ opened yesterday keeps yesterday's
+ * answer long after the rules that produced it were replaced. The two copies
+ * exist because `src` cannot import from `api`; a unit test holds them equal.
+ */
+export const ARTIST_RULES_VERSION = "4";
+
 async function fetchArtist(
   id: string,
   name: string,
   signal?: AbortSignal,
 ): Promise<ArtistDetails> {
   const res = await fetch(
-    `/api/artist?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`,
+    `/api/artist?id=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&v=${ARTIST_RULES_VERSION}`,
     { signal },
   );
 
