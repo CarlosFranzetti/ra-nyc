@@ -158,7 +158,11 @@
     [data-pane-event] > [data-pane-flyer] {
       grid-row: auto;
       position: static;
-      width: min(100%, 17rem);
+      /* Stated both ways: a percentage width plus an aspect ratio is cyclic in
+         an auto-sized row, and the row was sized for a flyer 40px shorter than
+         the one drawn in it. */
+      width: 15rem;
+      height: 15rem;
     }
     [data-pane-event] > [data-pane-body] {
       grid-column: 1;

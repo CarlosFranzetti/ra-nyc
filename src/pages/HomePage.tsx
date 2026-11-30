@@ -91,7 +91,7 @@ export default function HomePage() {
       setSheetOpen(false);
       setArtistOpen(false);
       setVenueOpen(false);
-      setParams((p) => clearEventParams(p));
+      if (params.has("e")) setParams((p) => clearEventParams(p));
       return;
     }
     setMapEverOpened(true);

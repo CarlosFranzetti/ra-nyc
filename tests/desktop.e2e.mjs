@@ -491,6 +491,13 @@ const log = (page) => page.evaluate(() => window.__log ?? []);
   await page.keyboard.press("Escape");
   await sleep(600);
 
+  // The Map chip puts the event away and shows the map, which is the pane's floor.
+  await q(page, '[data-testid="map-chip"]').click();
+  await sleep(400);
+  check("the Map chip clears the pane back to the map",
+    (await count(page, '[data-desk-layer][data-pane-level="1"]')) === 0 && url(page).searchParams.get("e") === null &&
+      (await count(page, "[data-desk-pane] .leaflet-container")) === 1);
+
   // Hover, only here where there is a hover.
   const idle = await page.evaluate(() => getComputedStyle(document.querySelectorAll("[data-event-card] article")[6]).borderColor);
   await q(page, "[data-event-card]").nth(6).hover();
