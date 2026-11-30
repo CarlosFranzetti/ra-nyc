@@ -95,6 +95,10 @@ function handToWorker(date: string, data: EventsResponse): void {
     .catch(() => undefined);
 }
 
+function isOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
 export function useEvents(date: string) {
   const queryClient = useQueryClient();
 
@@ -114,11 +118,12 @@ export function useEvents(date: string) {
     if (from === null || from === date || !isLiveDay(date)) return;
     const direction = date > from ? 1 : -1;
     const next = format(addDays(new Date(`${date}T00:00:00`), direction), "yyyy-MM-dd");
-    if (!isLiveDay(next)) return;
+    if (!isLiveDay(next) || isOffline()) return;
     void queryClient.prefetchQuery({
       queryKey: ["events", next],
       queryFn: () => fetchEvents(next),
       staleTime: STALE_TIME,
+      networkMode: "always",
     });
   }, [date, queryClient]);
 
@@ -129,11 +134,23 @@ export function useEvents(date: string) {
     gcTime: isLiveDay(date) ? GC_TIME : HISTORY_GC_TIME,
     refetchOnWindowFocus: false,
     // Hold the previous day on screen while the next loads, instead of blanking
-    // to a skeleton on every tap.
+    // to a skeleton on every tap. The page must treat it as *not this day*:
+    // `isPlaceholderData` is true for exactly as long as it is on screen, and
+    // HomePage dims it, blocks taps on it and withholds its count.
     placeholderData: keepPreviousData,
+    // Run the request even when the browser says it is offline. The default
+    // ("online") pauses the query instead, and a paused query has no error and
+    // is not fetching: the placeholder, which is the *previous* day, then sits
+    // on screen under the new date for ever, undimmed, with its count in the
+    // header. Asking anyway is what lets the service worker answer with a saved
+    // copy of the night, and lets a failure surface as a failure.
+    networkMode: "always",
     // Default is 3 retries with backoff; combined with the function's 10s
     // upstream timeout that spins for ~45s before the user is told anything.
-    retry: 1,
+    // And none at all when the browser already knows it is offline: a second
+    // try a second later cannot succeed, and the person is waiting to be told.
+    retry: (failureCount) =>
+      failureCount < 1 && !isOffline(),
   });
 }
 
@@ -181,11 +198,15 @@ export function usePrefetchEvents() {
   const queryClient = useQueryClient();
 
   return (date: string) => {
-    if (!isLiveDay(date)) return;
+    // Offline there is nothing to warm, and a prefetch started now would be the
+    // first fetch of that day's query: it would be created paused, and the
+    // query would stay paused when the person then taps the day.
+    if (!isLiveDay(date) || isOffline()) return;
     void queryClient.prefetchQuery({
       queryKey: ["events", date],
       queryFn: () => fetchEvents(date),
       staleTime: STALE_TIME,
+      networkMode: "always",
     });
   };
 }

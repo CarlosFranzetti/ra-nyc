@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsDesktop } from "@/hooks/useIsDesktop";
-import { Loader, Search, X } from "lucide-react";
+import { ChevronRight, Loader, MapPin, Search, User, X } from "lucide-react";
 import { EventCard } from "@/components/EventCard";
-import { MIN_QUERY, useSearch } from "@/hooks/useSearch";
+import { DEFAULT_BACK, MIN_QUERY, useSearch } from "@/hooks/useSearch";
 import { loadRecent, remember, saveRecent } from "@/lib/recentSearches";
+import { entitiesIn, rangeLine, spanWords, splitMatches } from "@/lib/searchResults";
 import { cn } from "@/lib/utils";
-import type { Event } from "@/types/event";
+import type { Artist, Event } from "@/types/event";
 
 /**
  * How long the close animation runs before the panel is actually removed.
@@ -45,6 +46,10 @@ interface SearchSheetProps {
    */
   browsing: Event[];
   browsingLabel: string;
+  /** A DJ row was tapped: the same handler the event sheet's lineup chips use. */
+  onOpenArtist: (artist: Artist) => void;
+  /** A venue row was tapped. */
+  onOpenVenue: (name: string) => void;
 }
 
 /**
@@ -85,12 +90,78 @@ function Section({
 }
 
 /**
+ * A DJ or a venue the results are about, as a row you can open.
+ *
+ * Built from the events already returned: no request, and so only ever a name
+ * that really is in the results. A row is the width of the list and 44px tall.
+ */
+function EntityRow({
+  kind,
+  name,
+  events,
+  onOpen,
+}: {
+  kind: "DJ" | "Venue";
+  name: string;
+  events: number;
+  onOpen: () => void;
+}) {
+  const Icon = kind === "DJ" ? User : MapPin;
+  return (
+    <button
+      type="button"
+      data-entity={kind}
+      onClick={onOpen}
+      className="press flex min-h-[44px] w-full items-center gap-3 rounded-lg border border-border/50 bg-card px-3 py-1.5 text-left active:bg-accent"
+    >
+      <Icon className="h-4 w-4 flex-shrink-0 text-primary" aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-foreground">{name}</span>
+        <span className="block text-[0.6875rem] text-muted-foreground">
+          {kind} · in {events} {events === 1 ? "result" : "results"}
+        </span>
+      </span>
+      <ChevronRight className="h-4 w-4 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+    </button>
+  );
+}
+
+/**
+ * "Search further back": the one thing that reaches for older nights, and it
+ * only happens when this is pressed. Says what it will cover.
+ */
+function FurtherBack({
+  days,
+  loading,
+  onPress,
+}: {
+  days: number;
+  loading: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-further-back=""
+      onClick={onPress}
+      disabled={loading}
+      className="mx-auto flex min-h-[44px] w-full max-w-sm flex-col items-center justify-center rounded-lg border border-primary/50 bg-primary/10 px-4 py-1.5 text-center transition-all active:scale-95 disabled:opacity-60"
+    >
+      <span className="text-sm font-medium text-primary">
+        {loading ? "Searching…" : "Search further back"}
+      </span>
+      <span className="text-[0.6875rem] text-muted-foreground">to {spanWords(days)} ago</span>
+    </button>
+  );
+}
+
+/**
  * Event search.
  *
- * Events only, by deliberate choice — the app is a listings app, so a result
+ * Mostly events, by deliberate choice — the app is a listings app, so a result
  * that isn't something you can go to would be a dead end. Searching a DJ, a
- * promoter or a venue therefore answers with *their events* rather than a
- * profile page.
+ * promoter or a venue answers with *their events*, and a DJ or venue the
+ * results are plainly about also gets a row above them that opens its sheet.
  *
  * Upcoming first, then past. A past result is still worth showing: "when did
  * they last play here" is a real question, and an empty upcoming list with
@@ -103,6 +174,8 @@ export function SearchSheet({
   onSelect,
   browsing,
   browsingLabel,
+  onOpenArtist,
+  onOpenVenue,
 }: SearchSheetProps) {
   /**
    * The query outlives the panel.
@@ -115,7 +188,17 @@ export function SearchSheet({
    */
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const { data, isFetching, error, pending, enabled } = useSearch(query);
+  /**
+   * How many days of the past the search reaches. 30 until the person presses
+   * "Search further back", and back to 30 whenever the query changes: a range
+   * was asked for about one search, not about the next one.
+   */
+  const [back, setBack] = useState(DEFAULT_BACK);
+  const changeQuery = useCallback((next: string) => {
+    setQuery(next);
+    setBack(DEFAULT_BACK);
+  }, []);
+  const { data, isFetching, error, pending, enabled, isPlaceholderData } = useSearch(query, back);
 
   /**
    * The last six searches, from this device.
@@ -239,6 +322,102 @@ export function SearchSheet({
   const upcoming = data?.upcoming ?? [];
   const past = data?.past ?? [];
   const nothing = enabled && !busy && !error && upcoming.length === 0 && past.length === 0;
+
+  /**
+   * What is on screen belongs to an earlier search, and says so.
+   *
+   * `keepPreviousData` holds the last answer while the next one loads, which
+   * beats a black void, but a list that looks exactly like a result is a list
+   * you will tap. Dimmed, and told it is busy, until the real one arrives.
+   */
+  const stale = enabled && Boolean(data) && (isPlaceholderData || pending);
+  // The very first search has nothing to hold on to. Rather than the whole
+  // panel emptying to a spinner the moment the second letter is typed, the
+  // night that was on screen stays, dimmed, until the answer lands.
+  const waitingFirst = enabled && !data && !error && busy;
+
+  // What the answer on screen is *about*: the term it was fetched for, not the
+  // one being typed, so a result is never judged against a query it was not
+  // found by.
+  const answeredFor = data?.q ?? query.trim();
+  const range = data?.range;
+  // A server that predates ranges searched the whole recent band, four months.
+  const reached = range?.back ?? 120;
+  const split = useMemo(
+    () => splitMatches(upcoming, past, answeredFor),
+    [upcoming, past, answeredFor],
+  );
+  const entities = useMemo(
+    () => entitiesIn([...upcoming, ...past], answeredFor),
+    [upcoming, past, answeredFor],
+  );
+  const hasEntities = entities.djs.length + entities.venues.length > 0;
+  const hasResults = upcoming.length + past.length > 0;
+  const further = range?.more && range.next ? range.next : null;
+
+  /**
+   * The recent searches, as chips. Shown on the empty screen and again under a
+   * search that found nothing, where "try one of these" is the only help the
+   * data can honestly offer. Each chip is 44px of button around a smaller pill.
+   */
+  const recentBlock = (title: string, except?: string) => (
+    <section className="space-y-1" data-recent="">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <h3 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground">
+          {title}
+        </h3>
+        {/* Text, not an icon. Clearing a history is a thing people want
+            to be sure about before they tap it, and a small X beside
+            six other tappable things is not sure about anything. */}
+        <button
+          type="button"
+          onClick={clearRecent}
+          className="tap-row flex-shrink-0 px-1 text-[0.6875rem] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors active:text-foreground"
+        >
+          Clear
+        </button>
+      </div>
+      <div className="flex flex-wrap gap-x-1.5 px-1">
+        {recent
+          .filter((term) => term !== except)
+          .map((term) => (
+            <button
+              key={term}
+              type="button"
+              onClick={() => {
+                changeQuery(term);
+                inputRef.current?.focus();
+              }}
+              className="group flex min-h-[44px] max-w-full flex-shrink-0 items-center"
+            >
+              <span className="truncate rounded-full border border-border/70 px-3 py-2 text-[0.6875rem] leading-tight text-muted-foreground transition-colors group-active:border-primary group-active:text-primary">
+                {term}
+              </span>
+            </button>
+          ))}
+      </div>
+    </section>
+  );
+
+  /** Arrow keys walk the buttons in the results: field, rows, result cards, field. */
+  const resultsRef = useRef<HTMLDivElement>(null);
+  const onFieldKey = (event: React.KeyboardEvent) => {
+    if (event.key !== "ArrowDown") return;
+    const first = resultsRef.current?.querySelector<HTMLElement>("button:not([disabled])");
+    if (first) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  const onResultsKey = (event: React.KeyboardEvent) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const all = [...(resultsRef.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? [])];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    if (at < 0) return;
+    event.preventDefault();
+    if (event.key === "ArrowUp" && at === 0) inputRef.current?.focus();
+    else all[Math.min(all.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))]?.focus();
+  };
   // "Thin" rather than "empty": a search over a window the index only half
   // holds is a partial answer whether or not it found something. Judged against
   // `coverage` alone — the recent band — and never against `older`: nights
@@ -318,7 +497,7 @@ export function SearchSheet({
             most devices, which would leave the field flush against the top
             edge. Both terms are needed and neither is enough. */}
         <div className="gutter flex flex-shrink-0 items-center gap-2 border-b border-border/50 pb-2 pt-[calc(env(safe-area-inset-top)+8px)]">
-          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border/50 bg-card px-3 py-2">
+          <div className="relative flex min-h-[44px] min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg border border-border/50 bg-card px-3 py-2">
             {busy ? (
               <Loader className="h-4 w-4 flex-shrink-0 animate-spin text-primary" />
             ) : (
@@ -327,7 +506,8 @@ export function SearchSheet({
             <input
               ref={focusInput}
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => changeQuery(event.target.value)}
+              onKeyDown={onFieldKey}
               type="search"
               inputMode="search"
               enterKeyHint="search"
@@ -337,22 +517,36 @@ export function SearchSheet({
               spellCheck={false}
               placeholder="DJs, parties, promoters, venues"
               aria-label="Search events"
-              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/70"
+              // The browser's own clear button is switched off: `type="search"`
+              // draws one of its own, and with ours beside it the field showed
+              // two X's side by side. Ours is the one that also refocuses.
+              className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/70 [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:hidden"
             />
             {query && (
               <button
+                type="button"
                 onClick={() => {
-                  setQuery("");
+                  changeQuery("");
                   inputRef.current?.focus();
                 }}
                 aria-label="Clear search"
-                // tap-grow, not `.tap`: a 44px box inside the field would push
-                // the field's own height around it. The glyph stays 16px and
-                // the touch area is grown invisibly — see index.css.
-                className="tap-grow -mr-1 flex-shrink-0 p-1 text-muted-foreground active:scale-90"
+                // 44px of hit area, with negative margins so the field does not
+                // grow around it: the glyph stays 16px.
+                className="-my-2 -mr-3 flex h-11 w-11 flex-shrink-0 items-center justify-center text-muted-foreground active:scale-90"
               >
                 <X className="h-4 w-4" />
               </button>
+            )}
+            {/* Progress, never a void: a thin bar along the foot of the field
+                while a search is out. The spinner at the left says the same
+                thing to anyone looking at the icon. */}
+            {busy && enabled && (
+              <span
+                role="progressbar"
+                aria-label="Searching"
+                data-search-progress=""
+                className="absolute inset-x-0 bottom-0 h-0.5 animate-pulse bg-primary"
+              />
             )}
           </div>
           <button
@@ -367,7 +561,11 @@ export function SearchSheet({
             it, so the first result should start immediately below the field —
             sixteen pixels of nothing there is sixteen pixels of the one or two
             rows that fit. */}
-        <div className="gutter min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pb-4 pt-2">
+        <div
+          ref={resultsRef}
+          onKeyDown={onResultsKey}
+          className="gutter min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain pb-4 pt-2"
+        >
           {/* What you looked for last, above what is on tonight.
               Retyping a DJ's name to check whether anything new was announced
               is the most repeated action this screen has, and it is the one a
@@ -376,47 +574,23 @@ export function SearchSheet({
               Chips rather than a list: six of them fit in the height of two
               result rows, and this sits above the night's listings without
               pushing them off the screen. */}
-          {!enabled && recent.length > 0 && (
-            <section className="space-y-2">
-              <div className="flex items-baseline justify-between gap-2 px-1">
-                <h3 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Recent
-                </h3>
-                {/* Text, not an icon. Clearing a history is a thing people want
-                    to be sure about before they tap it, and a small X beside
-                    six other tappable things is not sure about anything. */}
-                <button
-                  type="button"
-                  onClick={clearRecent}
-                  className="tap-grow flex-shrink-0 px-1 text-[0.6875rem] text-muted-foreground underline decoration-dotted underline-offset-2 transition-colors active:text-foreground"
-                >
-                  Clear
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5 px-1">
-                {recent.map((term) => (
-                  <button
-                    key={term}
-                    type="button"
-                    onClick={() => {
-                      setQuery(term);
-                      inputRef.current?.focus();
-                    }}
-                    className="flex min-h-[34px] max-w-full flex-shrink-0 items-center truncate rounded-full border border-border/70 px-3 text-[0.6875rem] leading-tight text-muted-foreground transition-colors active:border-primary active:text-primary"
-                  >
-                    {term}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
+          {!enabled && recent.length > 0 && recentBlock("Recent")}
 
           {/* Nothing typed yet: show the night being browsed rather than an
               instruction. The placeholder in the field already says what to
               type, and a list you can scroll and tap is a better answer to "I
-              opened search" than a sentence about minimum query length. */}
-          {!enabled && browsing.length > 0 && (
-            <Section title={browsingLabel} events={browsing} onSelect={onSelect} />
+              opened search" than a sentence about minimum query length.
+
+              Also what stays on screen, dimmed, for the first search of a
+              visit: with no earlier answer to hold on to, the panel used to
+              empty to a spinner the moment the second letter went in. */}
+          {(!enabled || waitingFirst) && browsing.length > 0 && (
+            <div
+              className={cn("transition-opacity duration-150", waitingFirst && "opacity-60")}
+              aria-busy={waitingFirst || undefined}
+            >
+              <Section title={browsingLabel} events={browsing} onSelect={onSelect} />
+            </div>
           )}
 
           {!enabled && browsing.length === 0 && (
@@ -432,38 +606,110 @@ export function SearchSheet({
           )}
 
           {nothing && (
-            <div className="px-1 pt-4 text-center">
-              <p className="text-sm text-foreground">No events found</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Nothing matching “{query.trim()}” in the last four months or the next six weeks.
-              </p>
-              {/* The difference between "this DJ has no gigs" and "we have not
-                  looked at those days yet" is the whole answer, and only one of
-                  them is about the DJ. A cold index looks exactly like an empty
-                  result from the outside, which is how a working search gets
-                  reported as broken. */}
-              {thin && (
-                <p className="mt-2 text-[0.6875rem] leading-snug text-muted-foreground/70">
-                  The saved index currently holds {data!.coverage!.indexed} of{" "}
-                  {data!.coverage!.window} days, so older nights may not be
-                  searchable yet. It fills as the app is used.
+            <div className="space-y-4 px-1 pt-4 text-center" data-search-none="">
+              <div>
+                <p className="text-sm text-foreground">No events found</p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Nothing matching “{answeredFor}” in the upcoming listings or the last{" "}
+                  {spanWords(reached)}.
                 </p>
+                {/* The difference between "this DJ has no gigs" and "we have not
+                    looked at those days yet" is the whole answer, and only one of
+                    them is about the DJ. A cold index looks exactly like an empty
+                    result from the outside, which is how a working search gets
+                    reported as broken. */}
+                {thin && (
+                  <p className="mt-2 text-[0.6875rem] leading-snug text-muted-foreground/70">
+                    The saved index currently holds {data!.coverage!.indexed} of{" "}
+                    {data!.coverage!.window} days, so older nights may not be
+                    searchable yet. It fills as the app is used.
+                  </p>
+                )}
+              </div>
+              {further && <FurtherBack days={further} loading={busy} onPress={() => setBack(further)} />}
+              {recent.filter((term) => term !== answeredFor).length > 0 &&
+                recentBlock("Recent searches", answeredFor)}
+            </div>
+          )}
+
+          {/* The answer on screen, held while the next one loads. Dimmed and
+              marked busy, and not tappable by accident: it is the previous
+              search's list, not this one's. */}
+          {enabled && hasResults && (
+            <div
+              data-search-results=""
+              aria-busy={stale || undefined}
+              className={cn(
+                "space-y-4 transition-opacity duration-150",
+                stale && "pointer-events-none opacity-60",
+              )}
+            >
+              {/* What the answer covers, quietly. */}
+              <p data-search-range="" className="px-1 text-[0.6875rem] text-muted-foreground/80">
+                {rangeLine(reached)}
+              </p>
+
+              {hasEntities && (
+                <section className="space-y-2">
+                  {entities.djs.map(({ artist, events }) => (
+                    <EntityRow
+                      key={`dj-${artist.id || artist.name}`}
+                      kind="DJ"
+                      name={artist.name}
+                      events={events}
+                      onOpen={() => onOpenArtist(artist)}
+                    />
+                  ))}
+                  {entities.venues.map(({ name, events }) => (
+                    <EntityRow
+                      key={`venue-${name}`}
+                      kind="Venue"
+                      name={name}
+                      events={events}
+                      onOpen={() => onOpenVenue(name)}
+                    />
+                  ))}
+                </section>
+              )}
+
+              <Section title="Upcoming" events={split.exactUpcoming} onSelect={onSelect} />
+              <Section title="Past" events={split.exactPast} onSelect={onSelect} />
+
+              {/* Results the server found by forgiving the spelling. They are
+                  often what was meant, which is why they are here, and they are
+                  not what was typed, which is why they sit apart. */}
+              {split.close.length > 0 && (
+                <section className="space-y-2" data-close-matches="">
+                  <div className="flex items-center gap-3 px-1 pt-1">
+                    <span className="h-px flex-1 bg-border/70" />
+                    <h3 className="text-[0.6875rem] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Close matches · {split.close.length}
+                    </h3>
+                    <span className="h-px flex-1 bg-border/70" />
+                  </div>
+                  <div className="space-y-2">
+                    {split.close.map((event) => (
+                      <EventCard key={event.id} event={event} onSelect={onSelect} showDate />
+                    ))}
+                  </div>
+                </section>
               )}
             </div>
           )}
 
-          <Section title="Upcoming" events={upcoming} onSelect={onSelect} />
-          <Section title="Past" events={past} onSelect={onSelect} />
+          {/* Only when there is more to reach, and only ever on a press. */}
+          {enabled && hasResults && further && (
+            <FurtherBack days={further} loading={busy} onPress={() => setBack(further)} />
+          )}
 
           {/* Only shown when the answer really is partial. Once the index
               covers the window there is nothing to disclaim, and a permanent
               "this may be incomplete" teaches people to ignore it. */}
-          {(data?.truncated || olderDays > 0) &&
-            (upcoming.length > 0 || past.length > 0) && (
+          {(data?.truncated || olderDays > 0) && hasResults && (
             <p className="px-1 pb-2 text-center text-[0.6875rem] text-muted-foreground/60">
               {[
                 data?.truncated &&
-                  "Searching the next six weeks and the last four months.",
+                  `Searching the next six weeks and the last ${spanWords(reached)}.`,
                 olderDays > 0 && olderSentence,
               ]
                 .filter(Boolean)
