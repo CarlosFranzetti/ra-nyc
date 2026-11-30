@@ -1,7 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { addDays, format } from "date-fns";
-import { proxiedImageUrl } from "@/lib/images";
+import { noteDirectResizer, startingStages, type FlyerKind } from "@/lib/images";
 import { currentNight } from "@/lib/night";
 import type { EventsResponse } from "@/types/event";
 
@@ -272,27 +272,37 @@ const WARM_TIMEOUT_MS = 10_000;
  * would warm the one request that was never going to succeed and leave the
  * fallback — the one the card will actually end up showing — to happen live.
  */
-function warmImage(imageUrl: string): Promise<void> {
-  if (warmedImages.has(imageUrl)) return Promise.resolve();
-  warmedImages.add(imageUrl);
+function warmImage(imageUrl: string, kind: FlyerKind = "thumb"): Promise<void> {
+  const key = `${kind}|${imageUrl}`;
+  if (warmedImages.has(key)) return Promise.resolve();
+  warmedImages.add(key);
 
+  const stages = startingStages(imageUrl, kind);
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, WARM_TIMEOUT_MS);
     const settle = () => {
       clearTimeout(timer);
       resolve();
     };
-    const direct = new Image();
-    direct.referrerPolicy = "no-referrer";
-    direct.onload = settle;
-    direct.onerror = () => {
-      const proxied = new Image();
-      proxied.referrerPolicy = "no-referrer";
-      proxied.onload = settle;
-      proxied.onerror = settle;
-      proxied.src = proxiedImageUrl(imageUrl);
+    const attempt = (i: number) => {
+      const stage = stages[i];
+      if (!stage) return settle();
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.onload = () => {
+        if (stage.directResizer) noteDirectResizer(true);
+        settle();
+      };
+      img.onerror = () => {
+        if (stage.directResizer) noteDirectResizer(false);
+        attempt(i + 1);
+      };
+      // srcset/sizes before src, so the browser picks once.
+      if (stage.sizes) img.sizes = stage.sizes;
+      if (stage.srcSet) img.srcset = stage.srcSet;
+      img.src = stage.src;
     };
-    direct.src = imageUrl;
+    attempt(0);
   });
 }
 
@@ -305,7 +315,9 @@ function warmImage(imageUrl: string): Promise<void> {
 export function usePrefetchEventImage() {
   return useCallback((imageUrl: string | null | undefined) => {
     if (!imageUrl) return;
-    void warmImage(imageUrl);
+    // The detail sheet shows the hero size, so that is what to warm; the card's
+    // own thumbnail is already on screen by the time anyone touches it.
+    void warmImage(imageUrl, "hero");
   }, []);
 }
 
@@ -371,7 +383,7 @@ export function useWarmDayImages(imageUrls: (string | null | undefined)[]): void
       // has to narrow by a check the compiler can follow into `warmedImages.has`,
       // which takes a string.
       (url): url is string =>
-        typeof url === "string" && url !== "" && !warmedImages.has(url),
+        typeof url === "string" && url !== "" && !warmedImages.has(`thumb|${url}`),
     );
     if (pending.length === 0) return undefined;
 
@@ -385,7 +397,7 @@ export function useWarmDayImages(imageUrls: (string | null | undefined)[]): void
     const run = async () => {
       for (let i = 0; i < pending.length; i += WARM_BATCH) {
         if (cancelled) return;
-        await Promise.all(pending.slice(i, i + WARM_BATCH).map(warmImage));
+        await Promise.all(pending.slice(i, i + WARM_BATCH).map((url) => warmImage(url, "thumb")));
       }
     };
 

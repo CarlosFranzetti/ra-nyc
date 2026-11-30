@@ -162,6 +162,7 @@ export function FlyerViewer({
           alt={alt}
           fallbackLabel={fallbackLabel}
           fallbackTextClass="text-6xl"
+          variant="original"
           className="max-h-[calc(100dvh-16px)] w-auto max-w-full object-contain"
           eager
         />
