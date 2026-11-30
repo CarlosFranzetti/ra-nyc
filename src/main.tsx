@@ -4,6 +4,7 @@ import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client
 import { createSyncStoragePersister } from "@tanstack/query-sync-storage-persister";
 import { ThemeProvider } from "./context/ThemeContext";
 import { isLiveDay } from "./hooks/useEvents";
+import { isPersistableKey } from "./lib/persistence";
 import App from "./App";
 import "./index.css";
 
@@ -75,6 +76,8 @@ createRoot(document.getElementById("root")!).render(
         // they belong.
         shouldDehydrateQuery: (query) => {
           if (!defaultShouldDehydrateQuery(query)) return false;
+          // Artist answers stay in memory only (see `isPersistableKey`).
+          if (!isPersistableKey(query.queryKey)) return false;
           const [scope, date] = query.queryKey;
           return !(scope === "events" && typeof date === "string" && !isLiveDay(date));
         },
@@ -88,7 +91,10 @@ createRoot(document.getElementById("root")!).render(
       // once. A phone holding yesterday's answer for Penelope in this cache
       // would go on showing it for a day regardless, which is the day the
       // owner opens the app to see whether it worked.
-      buster: "v3-resolver",
+      //
+      // v4: artist answers are no longer persisted at all. Old entries, 29 KB
+      // each, are dropped with the bump.
+      buster: "v4-no-artist",
     }}
   >
     <ThemeProvider>
