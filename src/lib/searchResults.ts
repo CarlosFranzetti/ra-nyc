@@ -148,8 +148,22 @@ export function entitiesIn(events: Event[], query: string, limits = { djs: 3, ve
   }
 
   const byCount = <T extends { events: number }>(a: T, b: T) => b.events - a.events;
+
+  // Two rows that read exactly the same are one answer to the person looking
+  // at them, whatever ids lie behind them: a listing that names a DJ without an
+  // id beside one that has it, or the same act entered twice. (RA tells two
+  // different artists apart in the name itself, "Cosmo (NY)" and "Cosmo (IT)",
+  // and those stay two rows.) The better-attested row keeps the tap.
+  const byName = new Map<string, { artist: Artist; events: number }>();
+  for (const row of [...djs.values()].sort(byCount)) {
+    const name = fold(row.artist.name);
+    const kept = byName.get(name);
+    if (kept) kept.events += row.events;
+    else byName.set(name, { ...row });
+  }
+
   return {
-    djs: [...djs.values()].sort(byCount).slice(0, limits.djs),
+    djs: [...byName.values()].sort(byCount).slice(0, limits.djs),
     venues: [...venues.values()].sort(byCount).slice(0, limits.venues),
   };
 }

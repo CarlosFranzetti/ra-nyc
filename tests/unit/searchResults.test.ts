@@ -64,10 +64,23 @@ describe("entitiesIn", () => {
     ev("2", "Night two", "Nowadays", [["900", "Theo Parrish"]]),
     ev("3", "Night three", "Public Records", [["901", "Theo Parrish"]]),
   ];
-  it("ranks by how many results a DJ is in and deduplicates by id", () => {
+  it("counts a DJ once per result, and shows one row for one name", () => {
+    // Two ids, one name on the page: two rows reading "Theo Parrish" is one
+    // answer shown twice. The better-attested id keeps the tap.
     const out = entitiesIn(events, "theo");
-    expect(out.djs.map((d) => [d.artist.id, d.events])).toEqual([["900", 2], ["901", 1]]);
+    expect(out.djs.map((d) => [d.artist.id, d.events])).toEqual([["900", 3]]);
     expect(out.venues).toEqual([]);
+  });
+  it("keeps two DJs apart when RA's own names tell them apart", () => {
+    const two = [
+      ev("1", "Night one", "Nowadays", [["11", "Cosmo (NY)"]]),
+      ev("2", "Night two", "Nowadays", [["11", "Cosmo (NY)"]]),
+      ev("3", "Night three", "Nowadays", [["12", "Cosmo (IT)"]]),
+    ];
+    expect(entitiesIn(two, "cosmo").djs.map((d) => [d.artist.name, d.events])).toEqual([
+      ["Cosmo (NY)", 2],
+      ["Cosmo (IT)", 1],
+    ]);
   });
   it("finds a venue by name, once", () => {
     const out = entitiesIn(events, "nowadays");

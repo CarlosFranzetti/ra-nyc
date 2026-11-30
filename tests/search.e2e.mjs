@@ -894,8 +894,11 @@ for (const [label, contextOptions] of [
 
   const djs = await p.locator('[data-entity="DJ"]').allInnerTexts();
   const venues = await p.locator('[data-entity="Venue"]').allInnerTexts();
-  check(tag("DJ rows appear above the events, ranked by how many results they are in, one per id"),
-    djs.length === 2 && djs[0].includes("Theo Parrish") && djs[0].includes("2 results") && djs[1].includes("1 result"),
+  // The fixture has two ids for one "Theo Parrish": two rows reading the same
+  // name was one answer shown twice (seen in the first screenshots), so they
+  // are one row, counting every result it appears in.
+  check(tag("DJ rows appear above the events, one row per name, counting every result"),
+    djs.length === 1 && djs[0].includes("Theo Parrish") && djs[0].includes("3 results"),
     JSON.stringify(djs));
   check(tag("a venue the query names gets a row"),
     venues.length === 1 && venues[0].includes("Theo's Room"), JSON.stringify(venues));
