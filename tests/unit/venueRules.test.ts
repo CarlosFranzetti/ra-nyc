@@ -88,7 +88,11 @@ describe("RA's street address", () => {
 
   it("simplifies SILO's address, which OpenStreetMap does not resolve with a neighbourhood", () => {
     expect(streetAndBorough("90 Scott Ave, East Williamsburg, Brooklyn")).toBe("90 Scott Ave, Brooklyn, NY");
-    expect(streetAndBorough("20 w 36th St")).toBeNull();
+    expect(streetAndBorough("20 w 36th St")).toBe("20 w 36th St, New York, NY");
+    // the three venues the first run could not place
+    expect(streetAndBorough("132 Bowery Floor 2, New York, NY 10013")).toBe("132 Bowery, New York, NY");
+    expect(streetAndBorough("190 Allen Street, 7th Floor")).toBe("190 Allen Street, New York, NY");
+    expect(streetAndBorough("Out Of Ordinary NYC 48 West 21st Street")).toBe("48 West 21st Street, New York, NY");
   });
 
   it("accepts an address hit in the city and refuses one outside it", () => {
@@ -96,6 +100,14 @@ describe("RA's street address", () => {
     expect(ok).toMatchObject({ source: "ra-address", confidence: "address" });
     expect(acceptAddressHit({ lat: "40.7705595", lon: "-73.7137817", category: "building", type: "house", display_name: "20, Meadow Woods Road, Village of Great Neck, Town of North Hempstead, Nassau County, New York, 11021, United States" }, "20 Meadow St")).toBeNull();
     expect(acceptAddressHit({ lat: "40.7", lon: "-73.9", category: "boundary", type: "administrative" }, "x")).toBeNull();
+  });
+});
+
+describe("an address whose ZIP is not the city's", () => {
+  it("The Loft's Westhampton address must not resolve to a Mill Road on Staten Island", () => {
+    const h = { lat: "40.565253", lon: "-74.109054", category: "highway", type: "residential", display_name: "Mill Road, Staten Island, Richmond County, New York" };
+    expect(acceptAddressHit(h, "142 Mill Road, Westhampton, NY 11978")).toBeNull();
+    expect(acceptAddressHit(h, "142 Mill Road, Staten Island, NY 10306")).not.toBeNull();
   });
 });
 

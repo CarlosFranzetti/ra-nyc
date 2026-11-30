@@ -105,16 +105,22 @@ export function addressQuery(address: string): string {
 }
 
 const BOROUGH = /\b(Brooklyn|Queens|Bronx|Manhattan|Staten Island)\b/i;
+const STREET =
+  /\d+[A-Za-z]?(?:-\d+)?\s+(?:(?:N|S|E|W)\.?\s+|North\s+|South\s+|East\s+|West\s+)?[A-Za-z0-9.' ]*?\b(?:St|Street|Ave|Avenue|Blvd|Boulevard|Rd|Road|Pl|Place|Way|Broadway|Bowery|Plaza|Pkwy|Parkway|Dr|Drive|Lane|Ln)\b\.?/i;
 
 /**
- * "90 Scott Ave, East Williamsburg, Brooklyn" -> "90 Scott Ave, Brooklyn, NY".
- * OpenStreetMap does not know East Williamsburg as an address component, and
- * the whole query returns nothing. Used only as the one retry after a miss.
+ * The bare street, with the borough, for the one retry after a miss.
+ *
+ * "90 Scott Ave, East Williamsburg, Brooklyn" -> "90 Scott Ave, Brooklyn, NY":
+ * OpenStreetMap does not know East Williamsburg as an address component.
+ * "132 Bowery Floor 2, New York, NY" -> "132 Bowery, New York, NY" and "Out Of
+ * Ordinary NYC 48 West 21st Street" -> "48 West 21st Street, New York, NY": a
+ * floor or a venue's name inside the address line sinks the whole query.
  */
 export function streetAndBorough(address: string): string | null {
-  const street = address.split(",")[0]?.trim();
-  const borough = address.match(BOROUGH)?.[1];
-  if (!street || !/\d/.test(street) || !borough) return null;
+  const street = address.match(STREET)?.[0]?.trim().replace(/\.$/, "");
+  if (!street) return null;
+  const borough = address.match(BOROUGH)?.[1] ?? "New York";
   const simplified = `${street}, ${borough}, NY`;
   return simplified.toLowerCase() === address.toLowerCase() ? null : simplified;
 }
@@ -180,7 +186,16 @@ export interface Placement {
 }
 
 /** Nominatim hit -> placement, or null when the rules refuse it. */
+/** A ZIP that is not one of the five boroughs' (100-104, 111-114, 116). */
+export function zipOutsideNyc(address: string): boolean {
+  const zip = address.match(/\b(1\d{4})\b/)?.[1];
+  return Boolean(zip) && !/^(10[0-4]|11[1-4]|116)/.test(zip!);
+}
+
 export function acceptAddressHit(hit: GeoHit | undefined, address: string): Placement | null {
+  // "142 Mill Road, Westhampton, NY 11978" resolved to a Mill Road on Staten
+  // Island. When RA's own ZIP is not the city's, nothing in the city is right.
+  if (zipOutsideNyc(address)) return null;
   if (!hit?.lat || !hit.lon) return null;
   const lat = Number(hit.lat);
   const lon = Number(hit.lon);
