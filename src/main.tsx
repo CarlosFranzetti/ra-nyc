@@ -6,6 +6,7 @@ import { ThemeProvider } from "./context/ThemeContext";
 import { isLiveDay } from "./hooks/useEvents";
 import App from "./App";
 import "./index.css";
+import "./desktop.css";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

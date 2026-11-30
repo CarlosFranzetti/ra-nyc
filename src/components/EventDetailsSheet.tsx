@@ -22,6 +22,7 @@ import {
 import { EventThumb } from "@/components/EventThumb";
 import { FlyerViewer } from "@/components/FlyerViewer";
 import { usePrefetchArtist } from "@/hooks/useArtist";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { useEventPreview } from "@/hooks/useEventPreview";
 import { useLongPress } from "@/hooks/useLongPress";
 import { NIGHT_KEY, usePlaylistAdd } from "@/hooks/usePlaylistAdd";
@@ -65,6 +66,9 @@ export function EventDetailsSheet({
   onSelectVenue,
 }: EventDetailsSheetProps) {
   const prefetchArtist = usePrefetchArtist();
+  // Desktop draws this in the detail pane, where "tap the flyer to go back to
+  // the listings" has no meaning: the listings are beside it, not underneath.
+  const desktop = useIsDesktop();
   const preview = useEventPreview();
   const playlist = usePlaylistAdd();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -146,6 +150,7 @@ export function EventDetailsSheet({
    * an icon inside a button still counts as the button.
    */
   const closeUnlessInteractive = (clickEvent: React.MouseEvent<HTMLDivElement>) => {
+    if (desktop) return;
     const target = clickEvent.target as HTMLElement;
     if (!target.closest("button, a, input, [role='button']")) {
       onOpenChange(false);
@@ -169,8 +174,9 @@ export function EventDetailsSheet({
       open={flyerOpen}
       onClose={() => setFlyerOpen(false)}
     />
-    <Drawer open={open} onOpenChange={onOpenChange}>
+    <Drawer open={open} onOpenChange={onOpenChange} panel>
       <DrawerContent
+        paneLevel={1}
         className={
           expanded
             ? "max-h-[calc(100dvh_-_var(--player-h))] h-[calc(100dvh_-_var(--player-h))]"
@@ -192,6 +198,7 @@ export function EventDetailsSheet({
         <div
           ref={scrollRef}
           onClick={closeUnlessInteractive}
+          data-pane-event=""
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         >
           {/* Tap the flyer to return to the listings; hold it to see it full
@@ -220,12 +227,16 @@ export function EventDetailsSheet({
           <div
             role="button"
             tabIndex={-1}
-            aria-label="Back to listings — hold to see the flyer"
+            aria-label={
+              desktop ? "View the flyer full size" : "Back to listings — hold to see the flyer"
+            }
             {...hold.handlers}
             onClick={() => {
               if (hold.consumeClick()) return;
-              onOpenChange(false);
+              if (desktop) setFlyerOpen(true);
+              else onOpenChange(false);
             }}
+            data-pane-flyer=""
             className={cn(
               "no-callout w-full cursor-pointer overflow-hidden bg-muted transition-all duration-200",
               // Expanding trades flyer for text — the reason you expand is to
@@ -242,7 +253,7 @@ export function EventDetailsSheet({
             />
           </div>
 
-          <div className="gutter space-y-4 py-5">
+          <div data-pane-body="" className="gutter space-y-4 py-5">
             {event.isPick && (
               <div className="glow-primary-sm inline-block rounded bg-primary px-2 py-1 text-xs font-semibold text-primary-foreground">
                 RA PICK
@@ -451,7 +462,7 @@ export function EventDetailsSheet({
         {/* "More" affordance. Only rendered when content actually continues past
             the fold, so it never lies about there being more. */}
         {hasMoreBelow && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-background via-background/80 to-transparent pb-safe pt-8">
+          <div data-more-below="" className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-gradient-to-t from-background via-background/80 to-transparent pb-safe pt-8">
             <div className="pointer-events-auto flex gap-2 pb-3">
               <button
                 onClick={scrollToMore}

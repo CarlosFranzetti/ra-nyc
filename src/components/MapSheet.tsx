@@ -188,9 +188,9 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
     r.kind === "tonight" ? `${r.events.length} ${r.events.length === 1 ? "event" : "events"} tonight` : r.kind === "shop" ? "Record shop" : "Venue";
 
   return (
-    <Drawer open={open} onOpenChange={onOpenChange} scaleBackground={false}>
+    <Drawer open={open} onOpenChange={onOpenChange} scaleBackground={false} panel>
       {/* Bottom edge already sits above the player bar (DrawerContent uses --player-h). */}
-      <DrawerContent layer="over" className="h-[calc(88vh_-_var(--player-h))] max-h-[calc(88vh_-_var(--player-h))]">
+      <DrawerContent layer="over" paneLevel={0} className="h-[calc(88vh_-_var(--player-h))] max-h-[calc(88vh_-_var(--player-h))]">
         <div className="gutter flex flex-shrink-0 items-center gap-3 pb-0 pt-1">
           <MapPin className="h-4 w-4 text-venue" />
           <DrawerTitle className="flex-1 text-base font-semibold text-venue">Map</DrawerTitle>
