@@ -120,7 +120,7 @@ const page = await context.newPage();
 await page.route("**/api/events*", (route) =>
   route.fulfill({ contentType: "application/json", body: PAYLOAD }),
 );
-await page.route("**/images.ra.co/**", (route) => route.abort());
+await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
 for (const host of ["cash.app", "paypal.me"]) {
   await context.route(`**/${host}/**`, (route) =>
     route.fulfill({ contentType: "text/html", body: `<h1>${host}</h1>` }),

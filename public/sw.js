@@ -31,12 +31,12 @@
  *   change, so asking again would be pure waste, and the index now reaches five
  *   years back: those nights must not compete with the live window for
  *   `ra-data`'s 200 places, nor be evicted by it. See `handleHistory`.
- * - **RA flyers** (`images.ra.co`, direct, and `/api/image`, our own proxy
- *   fallback) — cache first, capped at `MAX_IMG_ENTRIES` with the oldest
- *   *touch* evicted first. This is the one deliberate exception to leaving
- *   other origins alone below: the whole point is to make a flyer that has
- *   already been seen open instantly, which needs its bytes in *our* cache,
- *   not just RA's CDN having served them once.
+ * - **RA flyers via `/api/image`** (our own same-origin proxy) — cache first,
+ *   only a 2xx that says it is an image, in two caches: resized (`ra-img-v2`,
+ *   capped at `MAX_IMG_ENTRIES`, oldest *touch* evicted first) and full size
+ *   (`ra-full-v1`). Flyers fetched directly from RA's hosts are left to the
+ *   browser's HTTP cache: their responses are opaque here, so a refusal could
+ *   not be told from a flyer (see the note at `imageCacheFor`).
  *
  * Everything else — search, artist resolution, venue geocoding, tiles, and
  * every third-party request a set's player makes — is left alone entirely.
@@ -68,7 +68,13 @@ const VERSION = "v1";
 const SHELL_CACHE = `ra-shell-${VERSION}`;
 const ASSET_CACHE = `ra-assets-${VERSION}`;
 const DATA_CACHE = `ra-data-${VERSION}`;
-const IMG_CACHE = `ra-img-${VERSION}`;
+// Resized flyers (thumbnails, the sheet's hero) and full-size originals are
+// different animals — ~15 KB against ~950 KB — so they live in different caches
+// with different caps. `ra-img-v2` replaced `ra-img-v1`, which held originals
+// only: those were the slow path, up to 300 of them, hundreds of megabytes. The
+// old name is not in the `keep` set below, so `activate` deletes it.
+const IMG_CACHE = "ra-img-v2";
+const FULL_CACHE = "ra-full-v1";
 const HISTORY_CACHE = `ra-history-${VERSION}`;
 
 /** Enough to render the app with no network at all. */
@@ -117,15 +123,40 @@ const HISTORY_AFTER_DAYS = 30;
  * window stays warm for free, by virtue of being what people keep reopening,
  * with no per-entry date bookkeeping required to enforce it.
  */
-const MAX_IMG_ENTRIES = 300;
+const MAX_IMG_ENTRIES = 600;
 
 /**
- * RA's flyer CDN. The only cross-origin host this file ever touches — see the
- * exception carved out in `fetch` below. `/api/image` (our own same-origin
- * proxy fallback, used when this host's hotlink protection blocks a direct
- * browser request) is matched separately, by path, since it's same-origin.
+ * Full-size originals — only what the full-screen viewer asked for. A handful:
+ * each is about a megabyte, and nobody opens more than a few in a sitting.
  */
-const IMG_HOSTS = new Set(["images.ra.co"]);
+const MAX_FULL_ENTRIES = 20;
+
+/**
+ * RA's own hosts (`images.ra.co`, `imgproxy.ra.co`) are NOT handled here, and
+ * that is deliberate. A direct `<img>` request is `no-cors`, so the worker sees
+ * an opaque response: status 0, body unreadable. A refusal (the CDN answers a
+ * client it dislikes with a 403) is indistinguishable from a flyer, so storing
+ * "opaque or ok" stored the refusal and replayed it from cache for as long as
+ * the entry lived. Neither host sends CORS headers (checked with an Origin
+ * header), so a `mode: "cors"` request cannot inspect them either. They are
+ * left to the browser's HTTP cache, which the resizer's one-year `max-age`
+ * feeds. Only `/api/image`, same-origin and checkable, goes through
+ * `handleImage`.
+ */
+
+/**
+ * Which flyer cache a request belongs to. RA's resizer and `/api/image` with a
+ * `w` are resized; everything else (the original on RA's CDN, `/api/image`
+ * with no `w`) is full size. A flyer at a width is one URL (see
+ * `src/lib/images.ts`), so the cache key is stable.
+ */
+function imageCacheFor(request) {
+  const url = new URL(request.url);
+  const resized = url.hostname === "imgproxy.ra.co" || url.searchParams.has("w");
+  return resized
+    ? { name: IMG_CACHE, max: MAX_IMG_ENTRIES }
+    : { name: FULL_CACHE, max: MAX_FULL_ENTRIES };
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -140,7 +171,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  const keep = new Set([SHELL_CACHE, ASSET_CACHE, DATA_CACHE, IMG_CACHE, HISTORY_CACHE]);
+  const keep = new Set([SHELL_CACHE, ASSET_CACHE, DATA_CACHE, IMG_CACHE, FULL_CACHE, HISTORY_CACHE]);
   event.waitUntil(
     caches
       .keys()
@@ -164,8 +195,17 @@ async function handleNavigation(request) {
     const response = await fetch(request);
     // Only the shell is worth keeping; a navigation response *is* the shell,
     // because every route rewrites to index.html.
-    const cache = await caches.open(SHELL_CACHE);
-    cache.put("/index.html", response.clone());
+    //
+    // Only a real one. A 500 or a proxy's error page is also "what the
+    // navigation returned", and storing it would replace the working shell with
+    // an error page that then loads offline, every time, until the next good
+    // visit. So it must be a 2xx and `text/html`; anything else is handed to the
+    // page and not kept.
+    const type = response.headers.get("content-type") ?? "";
+    if (response.ok && type.toLowerCase().includes("text/html")) {
+      const cache = await caches.open(SHELL_CACHE);
+      cache.put("/index.html", response.clone());
+    }
     return response;
   } catch {
     const cached = (await caches.match("/index.html")) ?? (await caches.match("/"));
@@ -436,7 +476,7 @@ async function handleHistory(request, close = () => {}) {
 
 /**
  * Cache-first for RA flyers, whichever of the two paths a request took to get
- * here (see `IMG_HOSTS` / the `/api/image` match in `fetch`).
+ * here (the `/api/image` match in `fetch`).
  *
  * A cache hit is returned immediately and, in the background, re-inserted —
  * delete then put — so its position in `cache.keys()` moves to the end. That
@@ -459,7 +499,8 @@ async function handleHistory(request, close = () => {}) {
  * re-insert raced the worker going idle, which on a cold phone is a coin toss.
  */
 async function handleImage(request, close = () => {}) {
-  const cache = await caches.open(IMG_CACHE);
+  const { name, max } = imageCacheFor(request);
+  const cache = await caches.open(name);
   const cached = await cache.match(request);
   if (cached) {
     const keep = cached.clone();
@@ -474,16 +515,15 @@ async function handleImage(request, close = () => {}) {
 
   try {
     const response = await fetch(request);
-    // A direct cross-origin image request is `no-cors`, so the response here
-    // is opaque — status 0, body unreadable to this script, and there is no
-    // way to tell a real flyer from a hotlink-protection rejection apart from
-    // one another. Caching it anyway is the only way to cache a directly
-    // loaded flyer at all; a same-origin `/api/image` response can be checked
-    // properly, so that branch only caches an actual 2xx.
-    const cacheable = response.type === "opaque" || response.ok;
+    // Same-origin, so the response can be read and checked: a real 2xx that
+    // says it is an image. Never an opaque response, never an error body.
+    const cacheable =
+      response.type !== "opaque" &&
+      response.ok &&
+      (response.headers.get("content-type") ?? "").startsWith("image/");
     if (cacheable) {
       await cache.put(request, response.clone());
-      void trim(IMG_CACHE, MAX_IMG_ENTRIES);
+      void trim(name, max);
     }
     return response;
   } catch {
@@ -499,14 +539,6 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-
-  // The one deliberate exception to "leave other origins alone" below — see
-  // `IMG_HOSTS`. Checked before the origin bail-out because this host is, by
-  // definition, cross-origin.
-  if (IMG_HOSTS.has(url.hostname)) {
-    event.respondWith(handleImage(request, hold(event)));
-    return;
-  }
 
   // Third-party requests — tiles, players, fonts — are left entirely alone.
   // Caching another origin's bytes here would be both wasteful and a quiet

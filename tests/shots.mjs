@@ -178,7 +178,7 @@ const shot = async (name, { density = "default", textSize = "0", typography = "b
     route.fulfill({ contentType: "application/javascript", body: FAKE_SC }),
   );
   await page.addInitScript(FAKE_SC);
-  await page.route("**/images.ra.co/**", (route) => route.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await page.addInitScript(
     ([d, t, ty]) =>
       localStorage.setItem(

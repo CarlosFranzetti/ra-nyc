@@ -92,7 +92,7 @@ async function newPage(eventsBody) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
   await page.route("**/api/events*", (r) => r.fulfill({ contentType: "application/json", body: eventsBody }));
-  await page.route("**/images.ra.co/**", (r) => r.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (r) => r.abort());
   await page.route("**/places/venues.json", (r) => r.fulfill({ contentType: "application/json", body: VENUES }));
   await page.route("**/places/shops.json", (r) => r.fulfill({ contentType: "application/json", body: SHOPS }));
   await page.route("**/api/venue*", (r) => {

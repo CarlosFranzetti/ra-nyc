@@ -64,7 +64,7 @@ const page = await ctx.newPage();
 await page.route("**/api/events*", (route) =>
   route.fulfill({ contentType: "application/json", body: PAYLOAD }),
 );
-await page.route("**/images.ra.co/**", (route) => route.abort());
+await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
 await page.goto(BASE, { waitUntil: "domcontentloaded" });
 await page.waitForSelector("article", { timeout: 20000 });
 await page.waitForTimeout(500);

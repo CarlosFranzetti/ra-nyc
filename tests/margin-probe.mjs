@@ -54,7 +54,7 @@ for (const density of ["tight", "default", "airy"]) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await ctx.newPage();
   await page.route("**/api/events*", (r) => r.fulfill({ contentType: "application/json", body: PAYLOAD }));
-  await page.route("**/images.ra.co/**", (r) => r.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (r) => r.abort());
   await page.addInitScript(
     (d) =>
       localStorage.setItem(

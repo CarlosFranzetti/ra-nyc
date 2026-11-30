@@ -249,6 +249,7 @@ export function EventDetailsSheet({
               alt={event.title}
               fallbackLabel={event.venue.name}
               fallbackTextClass={expanded ? "text-3xl" : "text-6xl"}
+              variant="hero"
               eager
             />
           </div>

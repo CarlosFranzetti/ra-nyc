@@ -294,7 +294,7 @@ async function boot(opts) {
   await page.route("**/widget.mixcloud.com/media/js/widgetApi.js", (r) =>
     r.fulfill({ contentType: "application/javascript", body: FAKE_MC }),
   );
-  await page.route("**/images.ra.co/**", (r) => r.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (r) => r.abort());
   if (opts.clock) await page.clock.install();
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await page.waitForSelector(`text=${opts.events[0].title}`, { timeout: 20000 });

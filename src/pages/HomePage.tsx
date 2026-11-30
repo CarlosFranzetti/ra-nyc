@@ -29,7 +29,6 @@ import {
   isLiveDay,
   useEvents,
   useWarmDayImages,
-  useWeekScan,
 } from "@/hooks/useEvents";
 import { useDesktopShortcuts } from "@/hooks/useDesktopShortcuts";
 import { useIsDesktop } from "@/hooks/useIsDesktop";
@@ -132,11 +131,10 @@ export default function HomePage() {
     listRef.current?.scrollTo({ top: 0 });
   }, [queryClient]);
 
-  // Go and ask about the coming week once, on open, and take the answer when
-  // the service worker says a day it served from cache has since changed.
-  // Together these are what stop a night you looked at last week coming back
-  // from disk missing everything announced since — see the notes on both.
-  useWeekScan();
+  // Take the answer when the service worker says a day it served from cache has
+  // since changed — what stops a night you looked at last week coming back from
+  // disk missing everything announced since. (The opening scan of the coming
+  // week is gone: nothing is fetched until the listener shows they want it.)
   useEventCacheUpdates();
 
   // Re-keying the list on date change restarts the stagger animation, so a new
