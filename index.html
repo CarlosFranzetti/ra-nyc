@@ -110,7 +110,13 @@
       property="og:description"
       content="Resident Advisor NYC events in a fast, mobile-friendly list."
     />
-    <meta name="twitter:card" content="summary" />
+    <!-- Absolute, because a link preview is fetched by someone else's crawler
+         that has no idea what origin a relative path belongs to. -->
+    <meta property="og:image" content="https://ra-nyc.vercel.app/links/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://ra-nyc.vercel.app/links/og.jpg" />
     <meta name="twitter:title" content="RA NYC Events" />
     <meta
       name="twitter:description"

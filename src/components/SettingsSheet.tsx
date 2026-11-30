@@ -477,6 +477,9 @@ export function SettingsSheet({
                 ))}
               </div>
             )}
+            <p className="px-1 pb-2 pt-3 text-[0.6875rem] leading-snug text-muted-foreground/70">
+              Unofficial. Not affiliated with Resident Advisor, SoundCloud or Mixcloud.
+            </p>
           </div>
         </div>
       </DrawerContent>
