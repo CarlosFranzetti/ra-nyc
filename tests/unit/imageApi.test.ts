@@ -146,15 +146,71 @@ describe("api/image — the resizer", () => {
     expect(fetchMock.mock.calls[0]![0]).toBe(FLYER);
   });
 
-  it("does not resize a URL that is not a plain flyer path", async () => {
-    await call(`${u("https://images.ra.co/a/b.jpg")}&w=320`);
+  it("refuses w for a URL the resizer cannot take, rather than serving the original under a w URL", async () => {
+    for (const target of [
+      "https://images.ra.co/a/b.jpg",
+      "https://images.ra.co/a.jpg?x=1",
+      "https://ra.co/x/y.jpg",
+      "https://www.ra.co/a.jpg",
+    ]) {
+      const r = await call(`${u(target)}&w=160`);
+      expect(r.status, target).toBe(400);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still serves those URLs as the original when no w is asked for", async () => {
+    expect((await call(u("https://images.ra.co/a/b.jpg"))).status).toBe(200);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://images.ra.co/a/b.jpg");
-    fetchMock.mockClear();
-    await call(`${u("https://images.ra.co/a.jpg?x=1")}&w=320`);
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://images.ra.co/a.jpg?x=1");
-    fetchMock.mockClear();
-    await call(`${u("https://ra.co/a.jpg")}&w=320`);
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://ra.co/a.jpg");
+  });
+});
+
+describe("api/image — fragments and bare queries are cache-busting levers", () => {
+  it.each([
+    "https://images.ra.co/abc.jpg#/x",
+    "https://images.ra.co/abc.jpg#",
+    "https://images.ra.co/abc.jpg?",
+    "https://images.ra.co/abc.jpg?#",
+  ])("refuses %s, with or without w", async (target) => {
+    expect((await call(u(target))).status).toBe(400);
+    expect((await call(`${u(target)}&w=320`)).status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("never lets one reach the resizer's source", async () => {
+    await call(`${u(FLYER)}&w=320`);
+    expect(String(fetchMock.mock.calls[0]![0])).not.toMatch(/%23|#/);
+  });
+});
+
+describe("api/image — the 8 MB cap is applied while reading", () => {
+  function stream(totalBytes: number, pulled: { n: number }): Response {
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= totalBytes) return controller.close();
+        sent += chunk.byteLength;
+        pulled.n = sent;
+        controller.enqueue(chunk);
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "image/jpeg" } });
+  }
+
+  it("stops pulling a chunked 64 MB stream with no Content-Length at the cap", async () => {
+    const pulled = { n: 0 };
+    fetchMock.mockResolvedValueOnce(stream(64 * 1024 * 1024, pulled));
+    const r = await call(u(FLYER));
+    expect(r.status).toBe(413);
+    expect(pulled.n).toBeLessThan(12 * 1024 * 1024);
+  });
+
+  it("serves a stream just under the cap", async () => {
+    fetchMock.mockResolvedValueOnce(stream(8 * 1024 * 1024, { n: 0 }));
+    const r = await call(u(FLYER));
+    expect(r.status).toBe(200);
+    expect((r.body as Buffer).byteLength).toBe(8 * 1024 * 1024);
   });
 });
 

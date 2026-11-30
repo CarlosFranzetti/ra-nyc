@@ -125,6 +125,30 @@ function resizerUrl(source: URL, width: string): string | null {
   return `https://${RESIZER_HOST}/_/quality:${quality}/w:${width}/${base64url(source.toString())}.jpg`;
 }
 
+/**
+ * Reads the body with a running count and stops at `MAX_BYTES`, returning null.
+ * `Content-Length` is the upstream's word and a chunked response has none, so
+ * buffering first and checking after meant a 64 MB stream was pulled in full
+ * before the refusal. Cancelling the reader drops the connection.
+ */
+async function readCapped(upstream: Response): Promise<Buffer | null> {
+  if (!upstream.body) return Buffer.alloc(0);
+  const reader = upstream.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 type Fetched =
   | { ok: true; body: Buffer; contentType: string }
   | { ok: false; status: number; message: string };
@@ -179,8 +203,8 @@ async function fetchImage(target: string, timeoutMs: number): Promise<Fetched> {
       return { ok: false, status: 413, message: "Image too large" };
     }
 
-    const body = Buffer.from(await upstream.arrayBuffer());
-    if (body.byteLength > MAX_BYTES) {
+    const body = await readCapped(upstream);
+    if (body === null) {
       return { ok: false, status: 413, message: "Image too large" };
     }
     return { ok: true, body, contentType };
@@ -254,6 +278,12 @@ export default async function handler(
     if (!ALLOWED_HOSTS.has(parsed.hostname)) {
       return fail(res, 400, `Host ${parsed.hostname} is not allowed`);
     }
+    // A fragment or a bare "?" changes nothing upstream but is part of the URL
+    // as given, so each distinct one would be a new edge cache entry and a new
+    // upstream fetch of the same image: a cache-busting lever. Refused.
+    if (parsed.hash !== "" || target.includes("#") || (parsed.search === "" && target.includes("?"))) {
+      return fail(res, 400, "URLs with a fragment or an empty query are not allowed");
+    }
 
     // The resizer first, when asked and when the flyer is the resizable kind.
     // Any failure there — status, type, size, timeout — is not the caller's
@@ -261,6 +291,12 @@ export default async function handler(
     let fetched: Fetched | null = null;
     let resized = false;
     const viaResizer = width === null ? null : resizerUrl(parsed, width);
+    // `w` asks for a resize. A URL the resizer cannot take would be answered
+    // with the full-size original under a `w` URL, cached for a month as if it
+    // were the thumbnail. Refused instead; the client never asks for it.
+    if (width !== null && !viaResizer) {
+      return fail(res, 400, "Query param `w` is only supported for flyer URLs on images.ra.co");
+    }
     if (viaResizer) {
       try {
         const attempt = await fetchImage(viaResizer, RESIZER_TIMEOUT_MS);
@@ -287,7 +323,7 @@ export default async function handler(
     // RA flyer URLs are content-addressed, so the bytes behind a given URL
     // never change — cache them hard at the edge and in the browser. Except
     // an original standing in for a resize that failed (see `FALLBACK_CACHE`).
-    res.setHeader("Cache-Control", width !== null && !resized && viaResizer ? FALLBACK_CACHE : IMMUTABLE);
+    res.setHeader("Cache-Control", viaResizer && !resized ? FALLBACK_CACHE : IMMUTABLE);
     res.end(fetched.body);
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") {
