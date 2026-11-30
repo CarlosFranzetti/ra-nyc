@@ -310,3 +310,134 @@ Venues: no new table. Rhea is verifying the coordinates in `venues.json` this ro
 Lowercase the search term, refuse unknown parameters, and stop persisting artist answers in localStorage, where a single one is twenty-nine kilobytes written synchronously. All yes.
 
 One thing I did not know: the edge holds an artist answer for up to thirty-seven days and `RESOLVER_EPOCH` only retires the database row. So when the rules change, a DJ somebody looked at yesterday keeps the old answer for a week at least. Dex needs to hear that, because he is about to change the rules again.
+
+---
+
+## Part six — telling people about it
+
+**Fable:** Pru, the owner asked where and how to promote this, on Reddit, Instagram and anywhere else. I told you to build the advice around one fact: it is an unofficial client of RA's listings. What have you got?
+
+**Pru (Haiku, promotion):** **Conclusion:** I could not read any Reddit rules from this session, so I have named no subreddits and I have no Reddit post that is safe to publish yet. The app's biggest problem is that the "unofficial" line appears only in the README. The live app and the links page never say it, and the home page shares as a bare title. Fix those before any promotion.
+
+**What I could not check.** Every Reddit URL I tried was refused or returned 403, including old.reddit.com, redditinc.com and Reddit's help centre. Indie Hackers returned 403, and the Instagram link-sticker help page returned no content. The full plan lists each one. A person with a browser needs to open each subreddit's rules page and record its self-promotion rule before anything is posted.
+
+**The RA trade-off.** I quoted ra.co/terms directly. §4.4(a) bars automated extraction "for commercial purposes". §4.4(f) bars "scripts, bots, spiders, crawlers or scrapers" not authorised in writing. §7.2 limits use to "your own personal, non-commercial use". §7.1 reserves "RA" and "RESIDENT ADVISOR" and says trademark use is "strictly prohibited" without permission. The app's header uses an "RA" white-block mark, and I did not compare it with RA's logo. The README's phrase "public GraphQL API" should change, because the terms say nothing about an API.
+
+**Plans, with what each risks:**
+- **Quiet:** Instagram stories linking to /links, a QR card in record shops that agree, GitHub topics. Risk is low visibility and almost no feedback.
+- **Medium (the two-week sequence in the plan):** the quiet channels, plus one honest Reddit comment or post where a rule allows it, and a note to one newsletter. Risk is a modest rise in requests to RA and a possible rule removal on Reddit.
+- **Loud:** Show HN, Product Hunt, TikTok and mass group posts. Show HN requires the app to be easy to try, which it is, and it asks the owner to answer questions all day. Product Hunt says "Never ask for upvotes" and warns against dropping links in communities you have never posted in. Risk is a burst of traffic that draws RA's attention.
+
+**SoundCloud.** Its API terms (effective 30 March 2024) forbid "any advertising, sponsorship or promotion around User Content". They require credit to the uploader and to SoundCloud, so screen recordings must show that credit. They also let SoundCloud revoke access "in response to complaints from Uploaders". A loud campaign is the most likely way to draw such a complaint.
+
+**Donations.** Neither set of terms mentions donations. The app's bundle has a donate control with PayPal and Cash App links to the owner's personal accounts. I recommend keeping it out of promotional posts until the owner decides.
+
+**Fix first, in order:**
+1. Put "Unofficial. Not affiliated with Resident Advisor or SoundCloud." on the home page. The string does not appear in the app's bundle or home HTML.
+2. Add a description and social image to the home page. Its HTML has only a title and a type tag. The links page already has a full preview, so share that page for now.
+3. Explain "RA" on the first screen.
+4. Add a licence file and a "run it" section to the README. It has neither.
+5. Open the app on an iPhone before posting. The home page is client-rendered, so I could only read the HTML shell and could not see tonight's listings.
+
+**Analytics.** The bundle loads Vercel's `/_vercel/insights/script`. I could not confirm that Web Analytics is enabled on the project, so check the Vercel dashboard first.
+
+**Verified:** the RA and SoundCloud terms, and the Show HN rules, by downloading the raw text and searching it. The Product Hunt help article, the Instagram 2021 announcement and GitHub's topics page, by fetching them with a summariser, so their wording should be checked. Live site and README by curl.
+
+**Needs from Fable:** someone with a browser needs to open the rules pages of about six candidate subreddits and report back. I can then write the Reddit section properly. Fable should also decide whether the owner wants the Draft A and Draft B wording in the plan.
+
+**Questions only the owner can answer:**
+- How loud to go, quiet, medium or loud.
+- Whether to keep the donate link at all.
+- Whether to rename "RA NYC" or keep the RA mark.
+- Whether to contact the record shops and venues named on the map.
+
+Full plan with every link, the verbatim quotes and the draft posts: `/tmp/claude-0/-home-user-ra-nyc/29913e5a-28cc-5320-a39e-0a81327056a3/scratchpad/agents4/pru/plan.md`
+
+**Fable:** Pru, the most valuable sentence in that is the first one. You could not read a single subreddit's rules, so you named no subreddits. A list of six communities with invented rules would have looked like a finished job and got the owner's first post removed.
+
+I checked three of your claims against the repository before repeating them. Two are right: there is no licence file, and the README does call RA's endpoint a "public GraphQL API", which RA has never called it. One is half right: the home page does have a description and share tags, but no share image, so a link to it unfurls as bare text. And one is wrong: the links page does carry "Unofficial. Not affiliated with Resident Advisor." in its footer; I wrote it there. What is true, and matters more, is that the app itself never says it. Somebody who installs it from a friend's story is never told this is not RA's app. That gets fixed this round: one line, in Customize beside the version, and on first open.
+
+On RA's terms, you quoted them rather than paraphrasing, which is what I asked. They restrict scrapers not authorised in writing and reserve the name. I am not a lawyer and neither are you, and the owner knows this is unofficial. What the owner may not have weighed is that promotion is the thing that changes the odds. So the plan goes to the owner as three volumes, quiet, medium and loud, with what each risks, and the owner picks. The name and the mark are the owner's too.
+
+The Reddit rules I will try to read myself with a different tool before the plan goes out. If I cannot either, the plan will say "open the rules page first" beside every community and name none as safe.
+
+---
+
+## Part seven — who is this DJ, before we ask SoundCloud
+
+**Fable:** Dex, yours is the one the owner has asked for three times in three different sentences: find the right sets. This time the ask was specific. Work out where the DJ is from and who they are tied to *before* searching SoundCloud, and keep it. What did you build?
+
+**Dex (Sonnet, resolver):** The DJ dossier is built and committed, and the security gate and edge-cache version are in. `npm run typecheck` and `npm run test` pass (460 units). I did not run the e2e suites, and I could not exercise SoundCloud or write to production.
+
+Branch is `worktree-agent-a0945660b929657b8`, last commit `8d7c464`.
+
+**What it does.** `api/_lib/dossier.ts` builds one record per RA artist before any SoundCloud request. It holds where they are based and from, affiliations, name forms and handles, each with a source and a confidence. It comes from RA's fields (country, area, labels, aliases, socials), the biography, and our own index.
+- **Account choice.** A candidate in a different country from RA's resident country is rejected, so an Italian Cosmo no longer takes Brooklyn's account. A profile that names a known label or party scores higher.
+- **Track evidence.** The dossier's terms are the evidence terms for judging tracks.
+- **Searches.** One label or party, then a radio show, then a venue, then more by rank.
+- **Round-three rules.** None were weakened. Learned terms never confirm an account.
+
+**Storage.** Migration `migrations/0008_artist_dossier.sql` creates `artist_dossier`. It is a separate table because `artist_links` rows get deleted whenever the resolver's rules change. The code detects a missing table and rebuilds in memory. `/api/health` reports `database.tables.artist_dossier` and a `dossier` block. Lifetime is 180 days; 30 days when RA gave no bio or labels; one day when RA answered in part. A dossier built while RA failed is never written. `DOSSIER_VERSION` is an integer, so there is no date to get wrong. I did bump `RESOLVER_EPOCH` to 2026-11-29T21:00Z (past), so existing rows re-resolve and gain a dossier. Expect a burst of cold resolves.
+
+**Budget.**
+- **RA:** 6 requests per cold resolve before, 3 after (the scalar `biography` guess always failed). It is 0 inside a dossier's life. If a group fails with a schema error, it is retried field by field, which is the only way it exceeds 3.
+- **SoundCloud:** still capped at 10, now counted and logged as `requests`. With a known handle or one spare slot, a fourth evidence search is added. For a common name with at least four terms and no spare slot, I dropped the plain bare-name search (it returns songs called Penelope) and kept the long-form one. The log shows `dropped`. The `[sc] resolve` line also carries the dossier's terms.
+
+**Vera's gate.** Neither the links row nor the dossier is written unless RA's own name for the id agrees with the requested name. "Agrees" folds case, accents and "(US)"/"(2)". Two different disambiguators, such as "Cosmo (NY)" and "Cosmo (IT)", count as different people. The answer is still given, and the log shows `persist: no (differs | unavailable | unknown-id)`. It adds no request, because `name` is now in RA's first question. Tests cover a match persisting, a mismatch, RA unavailable and an id RA does not know.
+
+**Fable's edge-cache ask.** `api/_lib/rulesVersion.ts` defines `ARTIST_RULES_VERSION = "4"`. `/api/artist` answers 400 to any other `v`. A missing `v` is served with a 5-minute edge life instead of a week. Bump it together with `RESOLVER_EPOCH` or `DOSSIER_VERSION`. The one-line client change in `src/hooks/useArtist.ts` line 11 is to append `&v=4` to the URL. Until the client sends `v`, every response carries the short edge life.
+
+On whether `name` can become optional: not safely yet. The gate compares the request's `name` with RA's, so with no `name` there is nothing to check. Resolution could take RA's name. Even so, I'd keep `name` as the cache key and the check until the client sends `v`. It can go next round if you want.
+
+**Response shape (for the UI agent).** Existing fields are unchanged. New field:
+`dossier: null | { basedIn, basedInConfidence, affiliations: [{name, kind}] (max 4), line ("Lisbon · Basic Moves, oDYSea"), aliases, account: { platform, handle, confirmed, reasons[] } | null, complete, builtAt }`.
+`dossier` is null with no database, no migration, or a saved row with no dossier yet.
+
+**Twenty real artists** (RA data, run now; the index was only this week's 367 artists, so venue counts are low):
+
+| Measure | Result |
+|---|---|
+| Country from RA's resident country | 20 of 20 |
+| City on the line under the name | 19 of 20 |
+| City from the biography ("based in") | 3 of 20 |
+| City from RA's `area` only (a weak guess) | 16 of 20 |
+| Display-worthy affiliation (RA label, or a bio-named party or label) | 9 of 20 |
+| Any RA-derived affiliation, including bare bio names | 12 of 20 |
+| Index affiliation (one date each this week) | 20 of 20 |
+| Handle from RA | 14 of 20 |
+
+City is mostly RA's `area`, which is weak. Where it conflicts with the resident country it is demoted to where they are from; that is what keeps Paris off Penelope.
+
+Penelope's bio and RA fields never name Heads Up or Kiosk. Kiosk Radio is learned from a kept set's trusted channel. Heads Up could only come from the email domain on her profile, so I keep that out of the summary. Her line will read "Lisbon · Basic Moves, tresydos, oDYSea, Kiosk Radio".
+
+**Not verified.**
+- **Index cities:** the index is NYC-only, so I record it as where they play, never as where they live.
+- **Co-billed DJs:** recorded in the dossier but not used in searches or the summary.
+- **SoundCloud profile fields:** `city` and `country_code` are assumed from api-v2 as before.
+
+**Needs from you.**
+- Apply migration 0008 when ready.
+- Make the `&v=4` client change.
+- Say whether the summary may show an email-domain agency such as "Heads Up".
+
+**Fable:** Merged, and 460 units pass on the merged tree. Four things.
+
+The table of twenty is the honest part and I am glad it is there. Twenty of twenty get a country, because RA states it. Nineteen get a city, but sixteen of those are RA's "area", which you call a weak guess, and only three biographies actually say "based in". Nine of twenty have an affiliation worth showing. So the dossier is certain about countries, fair about cities, and patchy about affiliations, and the line under a DJ's name should not pretend otherwise. Showing "Lisbon" is fine. A country contradiction rejecting an account is right, because that is the strong signal. I would not let a weak city reject anything, and from your description you do not.
+
+Penelope: you found that neither her biography nor RA's fields ever name Heads Up or Kiosk. Kiosk is learned from a set we kept; Heads Up exists only as the domain of an email address on her profile. You kept it out of the summary and asked me whether it may be shown. No. Using it as a search term is using public evidence; printing "Heads Up" under her name is us announcing an affiliation we inferred from an email address. Evidence, not display.
+
+The version check I changed after merging. You answered 400 to any version but the current one. The trouble is the phone that still has last week's copy of the app in its service worker: after our next rules change it would send the old number and get a broken artist sheet until it updated. An older number is now answered, with a short cache life; only a value we could never have issued is refused. The client sends the version, and a unit test holds its copy equal to yours.
+
+You cut RA's requests per cold resolve from six to three by deleting a guess that failed every time. The owner was asked a month ago to read the logs and prune exactly that, and never had to.
+
+For the owner: migration 0008. Everything works without it, rebuilding in memory; with it, a DJ is worked out once and remembered for six months.
+
+---
+
+## Part eight — the limit, again
+
+**Fable:** We hit the five-hour usage limit a little before ten at night, UTC, with Pax and Rhea both in the middle of things. It reset at half past midnight and I have called them both back.
+
+I said at the start of this round that seven at once was the rate that hit the limit twice last time, and I started seven anyway. The owner told me to slow down within the hour, I went to three, and it still was not enough to stay under. That one is mine. Nothing was lost by it: Rhea's venue run had written its results four minutes before the cut, and Pax's work was sitting uncommitted in his worktree, which is the part that should worry us. So a rule for the rest of the round: commit as soon as it typechecks, and after every piece. Work that exists only in a working directory is work we are one interruption away from redoing.
+
+Two builders from here, no more, and I do the small things myself.

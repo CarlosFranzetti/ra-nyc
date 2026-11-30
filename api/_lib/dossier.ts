@@ -672,21 +672,50 @@ export interface DossierSummary {
 
 const SUMMARY_AFFILIATIONS = 4;
 
+function isListingsSite(name: string): boolean {
+  const key = fold(name);
+  return key === "residentadvisor" || key === "ra" || key === "raguide" || key === "rapodcast";
+}
+
+/**
+ * Drops a name that only repeats one already listed: "oomfRAVE presents" after
+ * "oomfRAVE", "Rinse France" after "Rinse" is NOT that (a different station),
+ * so the rule is narrow: the longer name is the shorter one plus a word that
+ * says nothing ("presents", "records", "recordings", "music", "nyc").
+ * Order is kept, so the stronger of the two is the one that stays.
+ */
+const EMPTY_SUFFIX = /(presents|records|recordings|music|nyc)$/;
+function withoutEchoes<T extends { name: string }>(items: T[]): T[] {
+  const kept: T[] = [];
+  const stems = new Set<string>();
+  for (const item of items) {
+    const key = fold(item.name);
+    const stem = key.replace(EMPTY_SUFFIX, "") || key;
+    if (stems.has(stem)) continue;
+    stems.add(stem);
+    kept.push(item);
+  }
+  return kept;
+}
+
 export function summarizeDossier(d: Dossier): DossierSummary {
   // Only what is safe to say to a stranger and is a tie: a label RA lists, a
   // party, show or residency the biography names as such, a venue or party the
   // index has seen them at twice, a radio channel a set came from. A bare
   // capitalised name in a biography is evidence for matching and nothing more.
-  const shown = pickVaried(
-    d.affiliations.filter((a) => {
-      if (a.private || a.kind === "associate") return false;
-      if (a.source === "ra-field") return true;
-      if (a.source === "sets") return true;
-      if (a.source === "index") return (a.count ?? 0) >= 2;
-      return a.source === "ra-bio" && a.kind !== "named";
-    }),
-    SUMMARY_AFFILIATIONS,
-  );
+  const eligible = d.affiliations.filter((a) => {
+    if (a.private || a.kind === "associate") return false;
+    // The listings site itself is where everybody here was found. Printed
+    // under a DJ's name in an app that is not RA's, "Resident Advisor" reads
+    // as an endorsement; it stays evidence (an RA podcast is a real set) and
+    // is never shown.
+    if (isListingsSite(a.name)) return false;
+    if (a.source === "ra-field") return true;
+    if (a.source === "sets") return true;
+    if (a.source === "index") return (a.count ?? 0) >= 2;
+    return a.source === "ra-bio" && a.kind !== "named";
+  });
+  const shown = pickVaried(withoutEchoes(eligible), SUMMARY_AFFILIATIONS);
   const place = d.based.find((p) => p.confidence !== "low" && p.kind !== "country") ?? d.based[0] ?? null;
   const line = [place?.name, shown.map((a) => a.name).join(", ")].filter(Boolean).join(" · ");
   const chosen = d.selection?.soundcloud ?? null;

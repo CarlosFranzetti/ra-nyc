@@ -1,6 +1,18 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 import { RA_GRAPHQL_URL } from "./_lib/ra.js";
+import {
+  acceptAddressHit,
+  acceptNameHit,
+  addressQuery,
+  cleanRaAddress,
+  preciseRaLocation,
+  streetAndBorough,
+  type Confidence,
+  type GeoHit,
+  type Placement,
+  type Source,
+} from "./_lib/venueRules.js";
 
 /**
  * Resolves a venue name to coordinates.
@@ -37,6 +49,17 @@ export interface VenueResponse {
   addressSource: "geocoder" | "ra" | null;
   /** Always present: opens the platform's map app, coordinates or not. */
   mapsUrl: string;
+  /**
+   * How the point was found: RA's own pin, a geocode of RA's street address, or
+   * a strictly-checked name search. Null when there is no point.
+   */
+  source: Source | null;
+  /**
+   * `exact` and `address` are the door; `name` is a name search that passed the
+   * rules in _lib/venueRules.ts. Callers sending a car should treat anything
+   * else (no point) as "open the app and search by name".
+   */
+  confidence: Confidence | null;
 }
 
 const UPSTREAM_TIMEOUT_MS = 6_000;
@@ -46,14 +69,8 @@ const MAX_NAME_LENGTH = 120;
 /** Everything here is New York; biasing the query stops "Signal" landing abroad. */
 const CITY_SUFFIX = "New York, NY, USA";
 
-/** Roughly the five boroughs plus a margin, as Nominatim's viewbox order. */
+/** Roughly the five boroughs plus a margin, as Nominatim's viewbox order (and hard-bounded). */
 const NYC_VIEWBOX = "-74.30,40.90,-73.65,40.45";
-
-interface NominatimHit {
-  lat?: string;
-  lon?: string;
-  display_name?: string;
-}
 
 function send(
   res: ServerResponse,
@@ -87,28 +104,34 @@ const VENUE_QUERY = `
       id
       name
       address
+      location {
+        latitude
+        longitude
+      }
     }
   }
 `;
 
+interface RaVenue {
+  /** False when RA did not answer; true with nulls when it answered "nothing". */
+  ok: boolean;
+  address: string | null;
+  location: { latitude?: number | null; longitude?: number | null } | null;
+}
+
 /**
- * RA's own address for a venue, or null.
+ * RA's own record for a venue: the street address a promoter typed and, for
+ * many venues, a map pin.
  *
- * The geocoder answers for anywhere with a street address in OpenStreetMap,
- * which is most clubs and none of the interesting ones — a warehouse in
- * Ridgewood, a loft with a buzzer code, a boat. RA has an address for those
- * because a promoter typed one in, and it is displayed right under the venue
- * name on their page. This asks for it.
+ * The pin is only used when it is a real one (see `preciseRaLocation`): RA also
+ * returns 0,0, 41,-74 and city-block roundings for venues nobody pinned.
  *
- * **Every failure here is silent and expected.** The address is an enhancement
- * on a map that already works, and this function is the only thing in the app
- * calling a part of RA's schema nothing else touches — if the field is renamed,
- * or the query shape is wrong, the sheet must lose one line rather than the
- * venue lookup returning 500. Hence the catch-all rather than a rethrow, and
- * hence this being a second request instead of a field added to the listings
- * query, where a schema mismatch would take down every event in the app.
+ * Every failure is silent and expected: this is an enhancement, and a schema
+ * change at RA must lose a line on the sheet rather than turn this endpoint
+ * into a 500.
  */
-async function raAddress(id: string, signal: AbortSignal): Promise<string | null> {
+async function raVenue(id: string, signal: AbortSignal): Promise<RaVenue> {
+  const none: RaVenue = { ok: false, address: null, location: null };
   try {
     const res = await fetch(RA_GRAPHQL_URL, {
       method: "POST",
@@ -122,44 +145,32 @@ async function raAddress(id: string, signal: AbortSignal): Promise<string | null
         Referer: "https://ra.co/events/us/newyork",
         Origin: "https://ra.co",
       },
-      body: JSON.stringify({
-        operationName: "GET_VENUE",
-        query: VENUE_QUERY,
-        variables: { id },
-      }),
+      body: JSON.stringify({ operationName: "GET_VENUE", query: VENUE_QUERY, variables: { id } }),
       signal,
     });
-    if (!res.ok) return null;
-
+    if (!res.ok) return none;
     const json = (await res.json()) as {
-      data?: { venue?: { address?: string | null } | null };
+      data?: { venue?: { address?: string | null; location?: RaVenue["location"] } | null };
       errors?: unknown[];
     };
-    if (json.errors?.length) return null;
-
-    const address = json.data?.venue?.address?.trim();
-    return address ? address : null;
+    if (json.errors?.length) return none;
+    const venue = json.data?.venue;
+    return { ok: true, address: cleanRaAddress(venue?.address), location: venue?.location ?? null };
   } catch {
-    return null;
+    return none;
   }
 }
 
 /**
- * One Nominatim lookup.
+ * One Nominatim lookup, hard-bounded to the five boroughs and a margin.
  *
- * Factored out because it is now called twice — once for the venue's name and,
- * when that misses, once for RA's street address.
- *
- * `ok` separates "the geocoder answered, and has nothing for this" from "the
- * geocoder did not answer", which look identical to the sheet and are very
- * different to the cache. This response is cached for a month, so a transient
- * timeout that returned a coordinate-less body would pin a venue as unmappable
- * for thirty days — a five-second blip becoming a month-long bug. The handler
- * uses this flag to decline the long cache on a degraded answer.
+ * `ok` separates "the geocoder answered, and has nothing" from "it did not
+ * answer": this response is cached for a month, and a transient timeout must
+ * not pin a venue as unmappable for thirty days.
  */
 interface GeocodeResult {
   ok: boolean;
-  hit?: NominatimHit;
+  hit?: GeoHit;
 }
 
 async function geocode(q: string, signal: AbortSignal): Promise<GeocodeResult> {
@@ -168,35 +179,30 @@ async function geocode(q: string, signal: AbortSignal): Promise<GeocodeResult> {
     format: "jsonv2",
     limit: "1",
     viewbox: NYC_VIEWBOX,
-    // Bias towards the box without hard-failing when a venue sits just outside
-    // it — a Jersey warehouse should still resolve.
-    bounded: "0",
+    // Bounded. It used to be a bias only, so "Animal" found a shelter in Bath
+    // Beach and "20 Meadow" found a house in Great Neck.
+    bounded: "1",
   });
 
   try {
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?${query.toString()}`,
-      {
-        headers: {
-          Accept: "application/json",
-          // Nominatim's usage policy requires a real identifier. Sending a
-          // browser-shaped UA here would be both a lie and a policy breach.
-          "User-Agent": "ra-nyc/1.0 (+https://ra-nyc.vercel.app)",
-        },
-        signal,
+    const res = await fetch(`https://nominatim.openstreetmap.org/search?${query.toString()}`, {
+      headers: {
+        Accept: "application/json",
+        // Nominatim's usage policy requires a real identifier.
+        "User-Agent": "ra-nyc/1.0 (+https://ra-nyc.vercel.app)",
       },
-    );
+      signal,
+    });
     if (!res.ok) return { ok: false };
-    return { ok: true, hit: ((await res.json()) as NominatimHit[])[0] };
+    return { ok: true, hit: ((await res.json()) as GeoHit[])[0] };
   } catch {
     return { ok: false };
   }
 }
 
-export default async function handler(
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
+const KNOWN_PARAMS = new Set(["name", "id"]);
+
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     if (req.method !== "GET") {
       return send(res, 405, { error: "Method not allowed" });
@@ -208,19 +214,20 @@ export default async function handler(
       for (const [key, value] of Object.entries(rateLimitHeaders(limit))) {
         res.setHeader(key, value);
       }
-      return send(
-        res,
-        429,
-        { error: "Too many requests. Please try again shortly." },
-        "no-store",
-      );
+      return send(res, 429, { error: "Too many requests. Please try again shortly." }, "no-store");
     }
 
     const url = new URL(req.url ?? "/", "http://localhost");
+    // Only `name` and `id` mean anything here. Any other parameter is a
+    // guaranteed edge-cache miss and so a fresh geocode; refuse it before it
+    // costs anything.
+    for (const key of url.searchParams.keys()) {
+      if (!KNOWN_PARAMS.has(key)) {
+        return send(res, 400, { error: `Unknown query param \`${key}\`` }, "no-store");
+      }
+    }
     const name = url.searchParams.get("name")?.trim();
-    // RA's numeric venue id, when the caller has one. Digits only, and capped:
-    // it is interpolated into a GraphQL variable rather than a string, but the
-    // cheapest place to reject junk is before it leaves this process.
+    // RA's numeric venue id, when the caller has one. Digits only, and capped.
     const rawId = url.searchParams.get("id")?.trim() ?? "";
     const venueId = /^\d{1,12}$/.test(rawId) ? rawId : null;
 
@@ -235,86 +242,71 @@ export default async function handler(
     const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
     try {
-      // Both at once. The RA lookup is the fallback for venues the geocoder
-      // cannot place, but running it only *after* a miss would put a second
-      // round trip on exactly the venues that already took the longest — and
-      // its result is discarded cheaply when the geocoder does answer.
-      const [byName, fromRA] = await Promise.all([
-        geocode(`${name}, ${CITY_SUFFIX}`, controller.signal),
-        venueId ? raAddress(venueId, controller.signal) : Promise.resolve(null),
-      ]);
-
       /**
-       * Second pass: geocode RA's address when the venue's *name* got nowhere.
+       * Order of trust, cheapest first:
        *
-       * This is the whole point of having asked RA at all. A geocoder knows
-       * street addresses, not party venues, so "Bossa Nova Civic Club" resolves
-       * and "Paragon Warehouse" does not — but the promoter typed a street
-       * address into RA for the second one, and a street address is precisely
-       * what Nominatim is good at. Handing it back turns an unplaceable venue
-       * into a pin, a distance, and a ride with a real drop-off rather than a
-       * name the driver has to guess at.
+       *  1. RA's own pin, when it is a real one: zero geocoder calls.
+       *  2. RA's street address through Nominatim: one call (two on a miss).
+       *  3. The venue's name, only when RA gave no address at all, and only
+       *     when the hit passes `acceptNameHit`: one call.
        *
-       * Skipped entirely when the name already resolved, so the common case
-       * still costs one geocoder request.
+       * Before this, every request made a name call, and a second when it
+       * missed. A name is the weakest evidence we have; it is now the last
+       * resort instead of the first.
        */
-      const byAddress =
-        !byName.hit && fromRA
-          ? await geocode(`${fromRA}, ${CITY_SUFFIX}`, controller.signal)
-          : null;
+      const ra = venueId ? await raVenue(venueId, controller.signal) : null;
+      let degraded = Boolean(venueId) && !ra?.ok;
+      let placement: Placement | null = null;
+      let label: string | null = null;
 
-      const hit = byName.hit ?? byAddress?.hit;
-      const lat = hit?.lat ? Number(hit.lat) : null;
-      const lon = hit?.lon ? Number(hit.lon) : null;
-      const usable = lat !== null && lon !== null && !Number.isNaN(lat) && !Number.isNaN(lon);
+      const precise = preciseRaLocation(ra?.location);
+      if (precise) {
+        placement = { ...precise, source: "ra-location", confidence: "exact", address: ra?.address ?? null };
+      } else if (ra?.address) {
+        let attempt = await geocode(addressQuery(ra.address), controller.signal);
+        if (!attempt.ok) degraded = true;
+        let accepted = acceptAddressHit(attempt.hit, ra.address);
+        if (!accepted && attempt.ok) {
+          const simpler = streetAndBorough(ra.address);
+          if (simpler) {
+            attempt = await geocode(simpler, controller.signal);
+            if (!attempt.ok) degraded = true;
+            accepted = acceptAddressHit(attempt.hit, ra.address);
+          }
+        }
+        placement = accepted;
+        label = attempt.hit?.display_name ?? null;
+      } else {
+        const attempt = await geocode(`${name}, ${CITY_SUFFIX}`, controller.signal);
+        if (!attempt.ok) degraded = true;
+        placement = acceptNameHit(name, attempt.hit);
+        label = placement ? (attempt.hit?.display_name ?? null) : null;
+      }
 
-      /**
-       * Which address to show.
-       *
-       * When the *name* geocoded, the geocoder's label wins: it is the address
-       * of the point the pin is actually on, and showing RA's instead would
-       * caption a pin with a different address than the pin.
-       *
-       * When the name did not, RA's is what got us here — including the case
-       * where it then geocoded successfully, because in that case RA's address
-       * is the query the coordinates came from and the geocoder's own label for
-       * it is a reformatted version of the same place, often more verbose and
-       * occasionally snapped to a neighbouring building.
-       */
-      // Any leg that did not answer makes this a provisional result. RA's
-      // lookup is excluded on purpose: it is an enhancement, and a venue the
-      // geocoder placed by name is fully answered without it.
-      const degraded = !byName.ok || (byAddress !== null && !byAddress.ok);
-
-      const label = hit?.display_name ?? null;
-      const preferRA = !byName.hit && Boolean(fromRA);
-      const address = preferRA ? fromRA : (label ?? fromRA);
+      const address = placement?.address ?? ra?.address ?? null;
       const addressSource: VenueResponse["addressSource"] = !address
         ? null
-        : preferRA
-          ? "ra"
-          : "geocoder";
+        : placement?.source === "name-search"
+          ? "geocoder"
+          : "ra";
 
       return send(
         res,
         200,
         {
           name,
-          lat: usable ? lat : null,
-          lon: usable ? lon : null,
+          lat: placement ? placement.lat : null,
+          lon: placement ? placement.lon : null,
           label,
           address,
           addressSource,
-          mapsUrl: mapsLink(name, usable ? lat : null, usable ? lon : null),
+          mapsUrl: mapsLink(name, placement?.lat ?? null, placement?.lon ?? null),
+          source: placement?.source ?? null,
+          confidence: placement?.confidence ?? null,
         } satisfies VenueResponse,
-        // A month when the answer is real: venues do not move, and a long cache
-        // is the politest thing we can do for a free geocoder.
-        //
-        // Five minutes when any lookup failed rather than merely came up empty.
-        // The two are indistinguishable in the body — both give a venue with no
-        // coordinates — and caching the second for a month would turn a
-        // five-second Nominatim blip into a venue that is unmappable until
-        // September.
+        // A month when the answer is real: venues do not move. Five minutes when
+        // any leg failed rather than merely came up empty, so a Nominatim blip is
+        // not pinned for thirty days.
         degraded
           ? "public, max-age=60, s-maxage=300"
           : "public, max-age=86400, s-maxage=2592000, stale-while-revalidate=2592000",
@@ -323,12 +315,6 @@ export default async function handler(
       clearTimeout(timeout);
     }
   } catch (error) {
-    // No AbortError branch any more, and its absence is the design rather than
-    // an oversight. Both upstream calls now swallow their own failures and
-    // report them through `ok`, so a timeout produces a usable sheet — the
-    // venue's name, working ride links, a maps search — on a five-minute cache,
-    // instead of a 504 and an error message. Nothing here should reach this
-    // catch; if something does it is a bug in this file, not upstream.
     console.error("[api/venue] unexpected failure", error);
     return send(res, 500, { error: "Failed to locate venue" });
   }
