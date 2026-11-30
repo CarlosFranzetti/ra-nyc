@@ -54,6 +54,10 @@ export function EventThumb({
   // is ours: an IntersectionObserver with one viewport height above and below.
   // `eager` (the sheet's hero, the full-screen viewer) is always near.
   const [near, setNear] = useState(eager);
+  // On screen when it became near: fetched first. The card below the fold, which
+  // is only being fetched ahead of need, queues behind it instead of sharing the
+  // connection with the cards the listener is looking at.
+  const [onScreen, setOnScreen] = useState(eager);
   useEffect(() => {
     if (near) return undefined;
     const el = holderRef.current;
@@ -65,6 +69,8 @@ export function EventThumb({
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
+          const box = entries[entries.length - 1]!.boundingClientRect;
+          setOnScreen(box.top < window.innerHeight && box.bottom > 0);
           setNear(true);
           observer.disconnect();
         }
@@ -114,7 +120,7 @@ export function EventThumb({
       alt={alt}
       className={cn("w-full h-full object-cover", className)}
       loading="eager"
-      fetchPriority={eager ? "high" : "auto"}
+      fetchPriority={eager || onScreen ? "high" : "low"}
       decoding="async"
       // Some CDNs reject a cross-origin Referer but allow none at all; this
       // alone often makes the direct load succeed.
