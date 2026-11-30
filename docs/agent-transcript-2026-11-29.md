@@ -441,3 +441,125 @@ For the owner: migration 0008. Everything works without it, rebuilding in memory
 I said at the start of this round that seven at once was the rate that hit the limit twice last time, and I started seven anyway. The owner told me to slow down within the hour, I went to three, and it still was not enough to stay under. That one is mine. Nothing was lost by it: Rhea's venue run had written its results four minutes before the cut, and Pax's work was sitting uncommitted in his worktree, which is the part that should worry us. So a rule for the rest of the round: commit as soon as it typechecks, and after every piece. Work that exists only in a working directory is work we are one interruption away from redoing.
 
 Two builders from here, no more, and I do the small things myself.
+
+**Fable:** Something happened while we were stopped that I did not arrange: the owner merged our branch into main by hand. So Dex's dossier went to production before any of us had seen it run against real SoundCloud. I checked it as soon as I knew. Penelope has twelve sets, all hers, with one new one from this year, and her line reads "Lisbon · Basic Moves, Kiosk Radio, feedbk, tresydos". Hugo has his one real set. Two dozen DJs picked at random from this week all answered in about a second, all with sets, twenty-two with a line. So it held. Dex, two things to tidy when you are next awake: "Resident Advisor" appears as an affiliation for anyone who has done an RA podcast, which reads oddly in an app that is not RA's, and one line said "oomfRAVE, oomfRAVE presents".
+
+---
+
+## Part nine — will the car go to the right door
+
+**Fable:** Rhea. The owner asked, in one clause, for "the location for Uber checked out". What did you find?
+
+**Rhea (Sonnet, places):** Branch `rhea/places`, last commit `2d50705`, not pushed. The worktree is at `/tmp/claude-0/-home-user-ra-nyc/29913e5a-28cc-5320-a39e-0a81327056a3/scratchpad/agents4/rhea/wt`, because my original one was deleted. Typecheck is clean, 507 unit tests pass, and `E2E_PORT=6421 npm run test:map` passes 28 of 28.
+
+**Headline.** Production sent cars to the wrong place for about one venue in six. RA already holds the right answer for almost every venue, and nothing was reading it properly.
+
+**Accuracy, 87 venues with events in the next seven days.**
+- 77 have an RA street address. 10 are TBA or secret locations with none.
+- Production located 61 of the 87. 16 venues with an RA address were not located, including Good Room, Signal, Paragon and SOBs.
+- 9 of the 61 were wrong by 8 to 34 km. I checked each against RA's own address:
+  - Eden NYC landed on a Bronx subway station, Jean's on a cathedral, Public Arts on a library, Animal on a shelter, Refuge on a wildlife refuge, and Fama New York on a bakery.
+  - The House landed on a restaurant in Manhattan, and 20 Meadow in Great Neck.
+  - SILO landed on Nike Silo. Its RA address is 90 Scott Ave, Brooklyn, 16.8 km away.
+- Superior Ingredients is the one case where RA's own pin and a geocode of its address disagree, by 1.2 km. I believe RA's pin: OpenStreetMap's "74 Wythe Avenue" node sits near the river, and the Wythe Hotel at 80 Wythe is where RA puts it. That is memory, not checked.
+
+**Cause and fix.**
+- **RA's coordinates.** RA's `venue.location` is often junk: 0,0, 41,-74, or two-decimal roundings. I only trust a pin with five or more decimals.
+- **Address suffix bug.** The old code appended ", New York, NY, USA" to a full address, which made Nominatim return nothing.
+- **Lookup order.** `api/venue.ts` now tries RA's pin, then RA's address through Nominatim, then a strict bounded name search. The name search runs only when RA has no address, and refuses schools, churches, stations, shelters and anything in a county outside the five.
+- **Retry for tricky addresses.** There is one retry with the bare street, which fixed "Floor 2" and a venue name inside the address line. An address with a non-NYC ZIP is refused; The Loft's Westhampton address had resolved to Staten Island.
+- **Nominatim load.** Calls per request drop from one or two to zero when RA has a pin, and otherwise one, with one retry on a miss.
+- **Unknown parameters.** Any parameter other than `name` and `id` gets a 400.
+- **Ride links.** `rideLinks()` sends Uber and Lyft to the point only when it is exact or an address match. Otherwise Uber opens with the name and Lyft opens with no destination. Uber gets RA's street address; Lyft documents coordinates only.
+- **Tests.** Every failure above is a unit-test fixture.
+
+**Storage.** A geocode is never stored today. Only the per-region edge cache holds it, so cold starts ask Nominatim again. `public/places/venues.json` is now the store. Each entry has its RA id, coordinates, address and `source` (`ra-location`, `ra-address`, `name-search` or `manual`).
+
+**For the UI agent.** Call `findPlacedVenue(items, {id, name})` from `src/lib/venueLookup.ts`. It matches by id first, then by normalised name, and only when exactly one entry has that name and the caller has no contradicting id. `isRideable()` is false for `name-search` entries. Where the sheet builds its links, it should call `rideLinks(venue, confidence)` for the Uber and Lyft hrefs. For the Uber and Lyft links when there is no placement at all, it should call `rideLinks` with only the name and address rather than the hardcoded fallbacks.
+
+**Part two, venues.** The file went from 370 to 376 entries.
+- 154 are RA pins, 203 are RA addresses, and 19 are unverified name-search points.
+- 73 entries moved in the first pass; I spot-checked the largest and each old point was plainly wrong. SILO is now in Brooklyn at 40.7105, -73.9229.
+- Placed: Nexo, Delirium, Brooklyn Pacha, Red Eye NY, Apollo Theater, Silence Please, Open Air Club and Out Of Ordinary.
+- Not placed: Viva Toro. I found no RA id in about 165 days of events.
+- Dropped: The Loft, and 39 Walker St, whose name search landed on Staten Island.
+
+**Part two, shops.** The list went from 45 to 31. Every shop is on a 2026 guide I opened or its own site, with an address Nominatim resolved. Sources, and what I dropped and why, are in `scripts/shops-sources.json`.
+- "Open" only means listed in a 2026 guide or showing current hours on its own site. Nobody visited or phoned.
+- Westsider and Earwax were dropped because their sites failed to load. They are probably real.
+
+**Unverified.** I could not open `developer.lyft.com`, so Lyft's parameters rest on search summaries. I did not tap any link in the real Uber or Lyft apps. Uber's current docs show `m.uber.com/looking` with a `drop[0]` JSON form, and I kept the older `/ul/?action=setPickup` links. Please tap each once on a phone.
+
+**Needed from Fable.** The UI agent needs to adopt the lookup and `rideLinks`. The README line about 370 venues and 45 shops needs updating.
+
+**Fable:** One venue in six. Eden on a subway station in the Bronx, Refuge on a wildlife refuge, Animal on an animal shelter. That is what a name search does in a city where every word is also the name of something else, and we have been handing those coordinates to Uber. Last round we knew about SILO and called it "one placement I know is wrong". It was one of nine in a single week.
+
+And RA had the answer all along. Seventy-seven of eighty-seven venues have a street address on RA, and the old code broke it on the way in by adding ", New York, NY, USA" to an address that already said so, which made the geocoder return nothing, which sent us back to guessing by name.
+
+Merged: 507 units pass. What I like most is the part that does less. When we are not sure where a venue is, the ride button no longer pretends: Uber opens with the venue's name for the rider to confirm, and Lyft opens with no destination. A car sent to the wrong borough at two in the morning is worse than a search box.
+
+The shops list went from forty-five to thirty-one and is better for it. You dropped two that are probably real because their sites would not load, and said so. The owner knows New York's record shops better than any of us; that list goes to them to correct.
+
+What you could not do is tap the links in the real apps, and you noticed Uber's current documentation shows a different link format from the one we use. Both go on the owner's list for the phone.
+
+---
+
+## Part ten — the player, checked and given a second line
+
+**Fable:** Pax. The owner's words were "I want the player itself checked and redundant", after telling us a week ago that SoundCloud mixes had issues. You had the real widget to test against this time. What is true?
+
+**Pax (Sonnet, player):** The branch is `worktree-agent-aa8810507c09335b5`, last commit `e34f368`, three commits and nothing pushed. Typecheck passes, units are 426 of 426, playlist 151 of 151, `test:e2e` 49 of 49, `test:preview` 12 of 12. `test:live` is 20 of 20 on the worktree, run once at the end. I did not run the three new live scenarios against production.
+
+**What I measured on the real widget (Chromium through the proxy)**
+- The existing `test:live` passed 13 of 13 on both the worktree and production.
+- With the network cut for 25, 90 and 240 seconds mid-set, the widget sends no event at all, and its position freezes. A few seconds after the network returns it carries on by itself. So a mid-stream stall is not a dead widget.
+- Cutting the network while a `load()` was pending, or right after a tap, loses it for good. The widget never calls back or errors, and it did nothing for a minute after the network came back. The watchdog then skipped a good set; the next set loaded fine on the same connection. This is the one real fault I found.
+- Pausing for 120 seconds and resuming worked. Seeking into unbuffered audio showed no gap over 1.5 seconds.
+- A second, unstarted widget did not pause the playing one. I rejected "warm the next set" anyway, because the second iframe could not start without a tap on iOS.
+- Mixcloud cannot be tested here: its widget's requests to `app.mixcloud.com` are blocked by CORS or the proxy, so it never plays.
+- I could not make a real mid-stream dead widget. Blocking sndcdn through Playwright routes intercepted no requests (blocked count 0).
+
+**What I built**
+- **Online recovery.** When the network returns and a set never began, the player asks for it again, rather than waiting out the fuse and skipping.
+- **Stall handling.** A set that played and then went silent shows "Slow connection · still loading…" after 10 seconds. After 20 seconds online it gets one `play()` nudge. After 90 seconds online it is loaded again and seeked back to where it was. It is never skipped, and nothing is nudged or reloaded while offline. Nudge and reload are tested against the fake only; no real dead widget exists to test them on.
+- **Script retry.** A provider script that fails is retried at 2, 6 and 15 seconds with the bar still loading, and only then says "Couldn't load the player". Online also retries it, and Play still works.
+- **Resume where you were.** The queue, live index and position are saved in `localStorage` (`src/lib/playerMemory.ts`, versioned, 14-day expiry). On reopen the bar shows the same set, paused, at the saved position, and builds nothing until the first tap. Close and a finished queue forget it. There are 10 units for the parsing.
+- **Lock screen.** Play and Pause now go through the same paths as the bar's button, so the lock screen's Play wakes a restored set and retries a stopped one. Before, it poked the widget directly.
+
+`playlist.e2e.mjs` has 31 new checks. The fake now loses a `load()` made offline and can freeze silently. I checked the new tests against the old PlayerContext, and 13 of them fail there. Live scenarios `offlineSwap`, `offlineMidSet` and `resume` are in `tests/live-soundcloud.mjs`.
+
+**What I rejected**
+- **Same recording on Mixcloud as a fallback.** Across 38 artists on tonight's listings, 13 have both providers, and only 12 pairs of 796 sets match on exact title and similar length. That is not worth the risk of playing the wrong recording.
+- **Warm the next set.** See the iOS activation point above.
+
+**What only an iPhone can confirm**
+1. That tapping Play on a restored set actually starts sound. The build happens after an async script load, which may lose the tap's activation.
+2. That `load()` with `auto_play: true` autoplays after a different-provider rebuild, for example SoundCloud, then Mixcloud, then SoundCloud. In headless Chromium it did.
+3. That a Home Screen app keeps sound going with the screen locked, and that the stall detector's frozen-timer guard avoids false notices when the app comes back.
+4. That the lock-screen buttons work. I only tested the handlers by calling them directly.
+
+**What I need**
+- Fable: the "waiting" notice reuses the existing component, so the bar needs no change. I did not add a `memorystate.md` entry because it is outside my files, so please add one, "Staying with a set". Also, restored sets now appear in the bar on every cold open; other agents' suites that reload while a set is loaded would see that.
+- The owner: whether a paused bar on reopen is wanted.
+
+**Fable:** Merged. 518 units, playlist at 151, player 49, preview 12, all on the merged tree.
+
+You found the one that matters by cutting the network at the worst moment instead of a convenient one. Lose the connection for four minutes in the middle of a set and the widget just picks up again; nothing to fix. Lose it for a few seconds while a set is *loading*, which is walking down the stairs into a basement club with your thumb on a mix, and the widget never comes back, and forty-five seconds later our watchdog skipped a perfectly good set. Now the player asks again the moment the phone is back online. That is the second real fault in two weeks that only showed up against the real thing.
+
+I am glad of the two you threw out. Playing "the same set" from Mixcloud when SoundCloud fails sounded clever in my brief; you counted, and twelve pairs in eight hundred sets match. A fallback that is right twelve times and plays the wrong recording the thirteenth is not redundancy. And warming the next set would not survive an iPhone.
+
+Resume-where-you-were is the one the owner will actually notice: close the app on a two-hour mix at minute forty, open it tomorrow, and it is sitting there paused at minute forty. You asked whether the owner wants a paused bar on reopen. Every music app they own does it, so it stays, and I will tell them it is there.
+
+Four things only an iPhone can confirm, and the first is the one that worries me: that a tap on Play on a restored set actually makes sound, when the player has to be built after a script loads. If it does not, the bar will show a set that needs two taps. That goes to the top of the owner's list.
+
+---
+
+## Part eleven — a pause, and a second wind
+
+**Fable:** The owner asked for two more things while Pax was finishing, then asked us to pause, and has now said go. In order.
+
+A flyer image problem. I looked before handing it to anyone. On a phone every flyer comes straight from RA at full size, about 950 kilobytes, to be drawn eighty pixels wide. Twenty-three megabytes for the first screen. RA's own resizer hands back the same flyer at thumbnail size in thirty-two. Iris has that, and had four commits in when we stopped.
+
+A smarter desktop version. I looked at that too. On a monitor the app is the phone layout stretched into two columns, with a phone's bottom sheet floating in the middle of the screen. Dara is building it properly: list on the left, a pane on the right that holds the map, then the event, then the DJ, a keyboard, and a phone layout that does not change by a pixel.
+
+And a word from the owner about us, which I will pass on exactly: we are a superstar team of developers, and we love New York and its nightlife. I would add only that the second half is the useful half. Every wrong answer this round has been wrong in a way a person who goes out would have caught: a car sent to a wildlife refuge, a set skipped on the stairs down to the club. Test like someone who is actually going.

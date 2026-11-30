@@ -31,7 +31,7 @@ function rankFormat(format: string | undefined): number {
  * The metadata endpoint is keyless and CORS-open, and is only hit when an
  * Archive set is actually played.
  */
-export const createArchivePlayer: CreatePlayer = async (mount, set, events, signal) => {
+export const createArchivePlayer: CreatePlayer = async (mount, set, events, signal, startAt = 0) => {
   const identifier = new URL(set.url).pathname.split("/").filter(Boolean).pop();
   if (!identifier) throw new Error("Unrecognised Archive item");
 
@@ -57,7 +57,11 @@ export const createArchivePlayer: CreatePlayer = async (mount, set, events, sign
   const duration = () =>
     Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : set.duration;
 
-  audio.addEventListener("loadedmetadata", () => events.onReady(duration()));
+  audio.addEventListener("loadedmetadata", () => {
+    const length = duration();
+    if (startAt > 0 && length && startAt < length) audio.currentTime = startAt;
+    events.onReady(duration());
+  });
   audio.addEventListener("timeupdate", () =>
     events.onProgress(audio.currentTime, duration()),
   );

@@ -5,7 +5,8 @@ import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { useDistance } from "@/hooks/useDistance";
 import { hostOf, outbound } from "@/lib/analytics";
 import { LyftMark, UberMark } from "@/components/RideMarks";
-import { lyftLink, uberLink } from "@/lib/rideLinks";
+import { rideLinks } from "@/lib/rideLinks";
+import { findPlacedVenue, isRideable, type PlacedVenue } from "@/lib/venueLookup";
 import { TILE_SIZE, tileMosaic } from "@/lib/tiles";
 
 interface VenueResponse {
@@ -16,6 +17,37 @@ interface VenueResponse {
   address: string | null;
   addressSource: "geocoder" | "ra" | null;
   mapsUrl: string;
+  /**
+   * How far the point can be trusted: RA's own pin, an address match, or only
+   * a match on the venue's name. Absent on answers cached before the endpoint
+   * said so, which were all treated as good.
+   */
+  confidence?: "exact" | "address" | "name" | null;
+}
+
+/** `public/places/venues.json`: the checked-in store of verified venue locations. */
+interface PlacesFile {
+  items: (PlacedVenue & { id: string | null })[];
+}
+
+async function fetchPlaces(): Promise<PlacesFile> {
+  const res = await fetch("/places/venues.json");
+  if (!res.ok) throw new Error(`/places/venues.json: ${res.status}`);
+  return (await res.json()) as PlacesFile;
+}
+
+/** A venue from the file, in the shape the endpoint answers in. */
+function fromFile(name: string, placed: PlacedVenue): VenueResponse {
+  return {
+    name,
+    lat: placed.lat,
+    lon: placed.lng,
+    label: null,
+    address: placed.address ?? null,
+    addressSource: placed.address ? "ra" : null,
+    mapsUrl: `https://maps.apple.com/?q=${encodeURIComponent(`${name}, New York, NY`)}&ll=${placed.lat},${placed.lng}`,
+    confidence: isRideable(placed) ? "address" : "name",
+  };
 }
 
 interface VenueSheetProps {
@@ -105,13 +137,33 @@ export function VenueSheet({
   onOpenChange,
   onSeeOnMap,
 }: VenueSheetProps) {
-  const { data, isLoading, error } = useQuery({
+  // The file first. It holds a few hundred venues placed from RA's own pin or
+  // street address and checked, and it is already on the phone if the map has
+  // been opened. The geocoder is only asked about a venue the file does not
+  // know — it used to be asked every time, by name, which in this city put
+  // Refuge on a wildlife refuge and Eden on a subway station.
+  const places = useQuery({
+    // The map sheet's key and shape, so whichever opens first pays for both.
+    queryKey: ["places", "venues"],
+    queryFn: fetchPlaces,
+    enabled: open,
+    staleTime: 24 * 60 * 60 * 1000,
+    retry: 0,
+  });
+  const placesSettled = places.isSuccess || places.isError;
+  const placed = venue ? findPlacedVenue(places.data?.items, { id: venueId ?? null, name: venue }) : null;
+
+  const lookup = useQuery({
     queryKey: ["venue", venue, venueId ?? null],
     queryFn: ({ signal }) => fetchVenue(venue!, venueId ?? null, signal),
-    enabled: open && Boolean(venue),
+    enabled: open && Boolean(venue) && placesSettled && !placed,
     staleTime: Infinity,
     retry: 1,
   });
+
+  const data = placed && venue ? fromFile(venue, placed) : lookup.data;
+  const isLoading = !placesSettled || (!placed && lookup.isLoading);
+  const error = placed ? null : lookup.error;
 
   const [measureMap, mapSize] = useMeasuredSize<HTMLDivElement>();
 
@@ -135,6 +187,14 @@ export function VenueSheet({
           typeof window !== "undefined" && window.devicePixelRatio > 1,
         )
       : [];
+
+  // Coordinates go to the ride apps only when they are the door. A point found
+  // by name alone still draws the map below, but the apps open with the venue's
+  // name for the rider to confirm rather than with a destination we guessed.
+  const rides = rideLinks(
+    { name: data?.name ?? venue ?? "", lat: data?.lat, lon: data?.lon, address: data?.address },
+    located ? data?.confidence : null,
+  );
 
   const rideClass =
     // min-h in literal px: these three are the whole point of the sheet
@@ -192,11 +252,7 @@ export function VenueSheet({
               this name", which is still further along than a dead end. */}
           <div className="grid grid-cols-3 gap-2">
             <a
-              href={
-                destination
-                  ? uberLink(destination)
-                  : "https://m.uber.com/ul/?action=setPickup&pickup=my_location"
-              }
+              href={rides.uber}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Get an Uber to ${venue ?? "this venue"}`}
@@ -208,7 +264,7 @@ export function VenueSheet({
             </a>
 
             <a
-              href={destination ? lyftLink(destination) : "https://lyft.com/ride?id=lyft"}
+              href={rides.lyft}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Get a Lyft to ${venue ?? "this venue"}`}

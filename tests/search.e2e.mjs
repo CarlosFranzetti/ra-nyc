@@ -480,8 +480,34 @@ check(
 );
 
 // ── venue map
-await page.route("**/api/venue*", (route) =>
+// The venue sheet reads the checked-in file of verified venues first and only
+// asks the geocoder about one the file does not know. The real file must not
+// leak into the suite (it changes whenever a venue is re-placed), so it is
+// stubbed, with the one venue this section opens.
+await page.route("**/places/venues.json", (route) =>
   route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({
+      source: "stub",
+      licence: "ODbL",
+      fetched: "2026-11-30",
+      items: [
+        {
+          id: null,
+          name: "Nowadays",
+          lat: 40.7108,
+          lng: -73.9229,
+          address: "Nowadays, Troutman Street, Queens, New York",
+          source: "ra-address",
+        },
+      ],
+    }),
+  }),
+);
+let venueLookups = 0;
+await page.route("**/api/venue*", (route) => {
+  venueLookups += 1;
+  return route.fulfill({
     contentType: "application/json",
     body: JSON.stringify({
       name: "Nowadays",
@@ -495,8 +521,8 @@ await page.route("**/api/venue*", (route) =>
       addressSource: "geocoder",
       mapsUrl: "https://maps.apple.com/?q=Nowadays&ll=40.7108,-73.9229",
     }),
-  }),
-);
+  });
+});
 // A 1x1 transparent PNG stands in for every tile, so the mosaic's geometry is
 // exercised without reaching the tile server.
 const PIXEL = Buffer.from(
@@ -674,6 +700,10 @@ check("and is not the same colour as the venue name above it",
     return getComputedStyle(name).color !== getComputedStyle(address).color;
   }),
 );
+
+// It used to be asked every time, by name, which is how cars were sent to a
+// wildlife refuge and a subway station that shared a venue's name.
+check("a venue in the verified file is not sent to the geocoder", venueLookups === 0, `${venueLookups} lookups`);
 
 check("the map's source is credited",
   (await page.locator("text=OpenStreetMap contributors").count()) > 0);

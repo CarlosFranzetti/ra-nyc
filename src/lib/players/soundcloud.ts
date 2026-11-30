@@ -51,7 +51,7 @@ declare global {
  * (the iframe is created inside the tap that started playback), and the call
  * covers the case where the widget was already loaded before we bound.
  */
-export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events) => {
+export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events, _signal, startAt = 0) => {
   await loadScript(API);
   const SC = window.SC;
   if (!SC) throw new Error("SoundCloud player unavailable");
@@ -195,6 +195,22 @@ export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events) =
   const SEEK_SETTLE_MS = 500;
   const SEEK_NEAR_S = 2;
 
+  /**
+   * Where this sound is to begin, in seconds, until the widget has something to
+   * seek. A recovery or a resumed visit opens a set part-way in, and `seekTo`
+   * before the sound exists is lost; its own first PLAY is the first moment it
+   * is certain to land. Until then the widget's ticks (all about the top of the
+   * set) are not shown.
+   */
+  let pendingSeek = startAt > 0 ? startAt : 0;
+  const applyPendingSeek = () => {
+    if (pendingSeek <= 0) return;
+    const to = pendingSeek;
+    pendingSeek = 0;
+    seekedTo = { seconds: to, until: performance.now() + SEEK_SETTLE_MS };
+    widget.seekTo(to * 1000);
+  };
+
   widget.bind(SC.Widget.Events.READY, () => {
     widget.getDuration((ms) => {
       useDuration(ms / 1000);
@@ -211,6 +227,7 @@ export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events) =
     if (!accept(payload)) return;
     started = true;
     dropHeld();
+    applyPendingSeek();
     // Ask again, now that there is something to ask about. PLAY is the first
     // moment the widget has definitely parsed the track, whereas READY only
     // means it will accept commands — that gap is why asking once was never
@@ -247,6 +264,7 @@ export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events) =
   );
   widget.bind(SC.Widget.Events.PLAY_PROGRESS, (payload) => {
     if (!payload || payload.currentPosition == null || !accept(payload)) return;
+    if (pendingSeek > 0) return;
     if (seekedTo) {
       if (performance.now() > seekedTo.until) {
         seekedTo = null;
@@ -281,7 +299,7 @@ export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events) =
     // The swapped-in track begins at zero, and nothing else says so: the first
     // PLAY_PROGRESS can be hundreds of milliseconds away, and until it lands
     // the bar would still be showing the outgoing track's position.
-    events.onProgress(0, duration);
+    if (pendingSeek <= 0) events.onProgress(0, duration);
     if (!wantPlay) {
       // `load()` was called with auto_play, so the widget is already playing the
       // new track; a pause tapped during the swap has to be re-asserted here and
@@ -299,8 +317,9 @@ export const createSoundcloudPlayer: CreatePlayer = async (mount, set, events) =
   return {
     seekable: true,
     provider: "soundcloud",
-    load: (next) => {
+    load: (next, from = 0) => {
       seekedTo = null;
+      pendingSeek = from > 0 ? from : 0;
       duration = next.duration;
       confirmed = false;
       swapping = true;
