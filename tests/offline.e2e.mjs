@@ -508,7 +508,7 @@ check("a second look at it makes no network request",
 const [oy, om] = OLD.split("-").map(Number);
 const [ty, tm] = TODAY.split("-").map(Number);
 const monthsBack = (ty - oy) * 12 + (tm - om);
-await page.locator('button[aria-label="Pick a date"]').click();
+await page.locator(`button[aria-label$=". Pick a date"]`).click();
 for (let i = 0; i < monthsBack; i += 1) {
   await page.locator('button[aria-label^="Go to the Previous"]').click();
 }
