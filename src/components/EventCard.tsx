@@ -11,6 +11,11 @@ interface EventCardProps {
   onSelect: (event: Event) => void;
   /** Search results span months, so they need the date the listings never do. */
   showDate?: boolean;
+  /**
+   * This is the event open in the desktop detail pane. Never set on the phone,
+   * where the open event is a sheet over the list and the card is not seen.
+   */
+  selected?: boolean;
 }
 
 /**
@@ -25,7 +30,7 @@ interface EventCardProps {
  * likely to be mid-scroll. Only worth it because `onSelect` is stable; an
  * inline handler would defeat it silently.
  */
-function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
+function EventCardRow({ event, onSelect, showDate = false, selected = false }: EventCardProps) {
   const warmImage = usePrefetchEventImage();
 
   return (
@@ -40,6 +45,10 @@ function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
       // index.css. On the outer button rather than the <article>, so the
       // skipped box is the whole row including its share of the list gap.
       className="scroll-card block w-full text-left group"
+      // Hooks for the desktop layout: which card is open, and which buttons
+      // the J/K keys walk between. Inert on the phone.
+      data-event-card=""
+      aria-current={selected ? "true" : undefined}
     >
       {/* `items-center`, not `items-start` — and this has been both, so the
           reasoning is worth keeping straight.
@@ -70,7 +79,7 @@ function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
           flyer came out 40px and the pin a five-pixel smudge. See `FIXED` in
           tailwind.config.ts, which is where that is cut now. */}
       <article className="press flex items-center gap-3 bg-card rounded-lg overflow-hidden hover:bg-accent active:bg-accent border border-border/50 p-2 glow-primary-hover">
-        <div className="relative h-[80px] w-[80px] flex-shrink-0 overflow-hidden rounded-md bg-muted">
+        <div className="relative h-[80px] w-[80px] flex-shrink-0 overflow-hidden rounded-md bg-muted desk:h-[96px] desk:w-[96px]">
           <EventThumb
             imageUrl={event.imageUrl}
             alt={event.title}
@@ -78,7 +87,7 @@ function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
           />
 
           {event.isPick && (
-            <div className="absolute top-1 left-1 bg-primary text-primary-foreground text-[0.5625rem] font-semibold px-1.5 py-0.5 rounded glow-primary-sm text-glow">
+            <div className="absolute top-1 left-1 bg-primary text-primary-foreground text-[0.5625rem] desk:text-[0.625rem] font-semibold px-1.5 py-0.5 rounded glow-primary-sm text-glow">
               PICK
             </div>
           )}
@@ -132,7 +141,7 @@ function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
               What the reserved line cost was visible: an empty line under
               "Body Hack" and "Rival Consoles", separating each title from its
               own venue by more than the gap to the next card. */}
-          <h3 className="type-headline text-sm font-semibold text-foreground leading-tight line-clamp-2 group-hover:text-primary transition-colors">
+          <h3 className="type-headline text-sm font-semibold text-foreground leading-tight line-clamp-2 group-hover:text-primary transition-colors desk:text-base">
             {event.title}
           </h3>
 
@@ -143,7 +152,7 @@ function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
               held to the right edge it forms a column you can read straight
               down the list rather than a number that starts somewhere
               different on every card. */}
-          <div className="flex items-center gap-x-2 text-xs text-muted-foreground">
+          <div className="flex items-center gap-x-2 text-xs text-muted-foreground desk:text-sm">
             {/* Where it is, is the thing you scan for after what it is — so the
                 venue gets its own hue and weight rather than sitting in the
                 same muted grey as the time and the head count.
@@ -182,7 +191,7 @@ function EventCardRow({ event, onSelect, showDate = false }: EventCardProps) {
               the thing you read last, so it sits under the venue as a footnote
               rather than as another full-size row competing with it. */}
           {event.artists.length > 0 && (
-            <p className="text-[0.6875rem] text-muted-foreground line-clamp-1">
+            <p className="text-[0.6875rem] text-muted-foreground line-clamp-1 desk:text-xs">
               {event.artists.slice(0, 3).map((a) => a.name).join(" · ")}
               {event.artists.length > 3 && ` +${event.artists.length - 3}`}
             </p>

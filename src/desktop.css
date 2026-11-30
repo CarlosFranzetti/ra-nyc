@@ -1,0 +1,296 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   The desktop layout.
+
+   Everything in this file sits inside `@screen desk`, which Tailwind turns into
+   the one media query the app calls "desktop" — wide enough for two panes and
+   driven by a mouse (see src/lib/desktopQuery.ts, which `useIsDesktop` reads
+   too). Below it, and on every touch device whatever its width, none of this
+   applies and the page is the phone layout it always was.
+
+   It is deliberately not inside `@layer`: it has to beat the utilities and the
+   `.shell` / `.gutter` rules in index.css, and unlayered CSS beats layered CSS
+   whatever the specificity.
+
+   The page is a frame: header, then the list column and the detail pane side by
+   side, then the transport. Each column scrolls on its own; the document does
+   not. The detail pane is where the sheets draw themselves (see ui/drawer.tsx).
+   ───────────────────────────────────────────────────────────────────────────── */
+
+@keyframes pane-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to   { opacity: 1; transform: none; }
+}
+
+@screen desk {
+  :root {
+    /* The list: a readable column, not a grid. Wide enough for a 96px flyer and
+       a two-line title at the largest text size, and no wider than ~36 rem
+       however big the monitor — beyond that the extra room goes to the pane. */
+    --desk-list-w: clamp(28rem, 34vw, 36rem);
+  }
+
+  /* Comfortable at arm's length. The Text size preference still multiplies
+     this, as it multiplies the phone's 16px, so "Larger" is larger here too.
+     It grows a little with the window and stops at 20px. */
+  html {
+    font-size: calc(clamp(17.5px, 12.5px + 0.4vw, 20px) * var(--scale, 1));
+  }
+
+  /* One column per band: the bands are columns now, so nothing needs capping
+     or centring. */
+  .shell {
+    max-width: none;
+    margin-inline: 0;
+  }
+
+  /* The 12px phone margin is the frame of a 390px screen. */
+  .gutter {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+
+  /* Thin, quiet scrollbars: two columns scroll here, and a fat system bar down
+     the middle of the window is the loudest thing on the screen. */
+  [data-desk-list], [data-desk-layer] .overflow-y-auto, [data-pane-event] {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
+  }
+
+  /* ── The two columns ─────────────────────────────────────────────────── */
+
+  [data-desk-list] {
+    scrollbar-gutter: stable;
+  }
+
+  [data-desk-pane] {
+    container-type: inline-size;
+  }
+
+  .scroll-card {
+    /* A 96px flyer plus padding and border: the promise `content-visibility`
+       needs of how tall a skipped card is. */
+    contain-intrinsic-size: auto 112px;
+  }
+
+  /* The open event keeps its place in the list. The primary edge says which
+     card the pane is showing even when the pointer is somewhere else. */
+  [data-event-card][aria-current="true"] article {
+    background: hsl(var(--accent));
+    border-color: hsl(var(--primary) / 0.7);
+    box-shadow: inset 3px 0 0 hsl(var(--primary));
+  }
+
+  /* ── Layers in the pane ──────────────────────────────────────────────── */
+
+  [data-desk-layer] {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    background: hsl(var(--background));
+    animation: pane-in var(--in) var(--ease) both;
+  }
+
+  /* The map is the floor: it is already there, so it does not arrive. */
+  [data-desk-layer][data-pane-level="0"] {
+    animation: none;
+  }
+
+  /* The event. The flyer stays put on the left while the text scrolls, and the
+     column of text is held to a readable measure (about 70 characters). */
+  [data-pane-event] {
+    display: grid;
+    grid-template-columns: minmax(0, 19rem) minmax(0, 1fr);
+    column-gap: 2.5rem;
+    align-content: start;
+    padding: 3.5rem max(2rem, calc((100% - 57.5rem) / 2)) 2.5rem;
+  }
+
+  [data-pane-event] > [data-pane-flyer] {
+    grid-column: 1;
+    grid-row: 1 / span 40;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    max-height: none;
+    aspect-ratio: 1;
+    border-radius: 0.75rem;
+    box-shadow: 0 12px 40px hsl(0 0% 0% / 0.45);
+  }
+
+  [data-pane-event] > [data-pane-body] {
+    grid-column: 2;
+    max-width: 36rem;
+    padding: 0;
+    font-size: 1rem;
+  }
+
+  [data-pane-body] h2 {
+    font-size: 1.75rem;
+    line-height: 1.15;
+  }
+
+  [data-pane-body] .text-sm {
+    font-size: 1rem;
+    line-height: 1.5rem;
+  }
+
+  [data-pane-body] .text-xs {
+    font-size: 0.875rem;
+  }
+
+  [data-pane-body] h3 {
+    font-size: 0.8125rem;
+  }
+
+  /* "More" and "expand" are for a sheet that is a fixed height. */
+  [data-desk-layer] [data-more-below] {
+    display: none;
+  }
+
+  /* Hold the flyer to what the pane can show, and let the text stack under it
+     when there is not room for both side by side. */
+  @container (max-width: 46rem) {
+    [data-pane-event] {
+      grid-template-columns: minmax(0, 1fr);
+      padding-top: 3.5rem;
+    }
+    [data-pane-event] > [data-pane-flyer] {
+      grid-row: auto;
+      position: static;
+      width: min(100%, 17rem);
+    }
+    [data-pane-event] > [data-pane-body] {
+      grid-column: 1;
+      margin-top: 1.75rem;
+    }
+  }
+
+  /* The DJ and the venue: a column of their own in the middle of the pane,
+     the scrollbar still at the pane's edge. Percent padding is measured
+     against the layer, which is the width being centred in. */
+  [data-desk-layer][data-pane-level="2"] > :first-child,
+  [data-desk-layer][data-pane-level="2"] .overflow-y-auto {
+    padding-left: max(1.5rem, calc((100% - 46rem) / 2));
+    padding-right: max(1.5rem, calc((100% - 46rem) / 2));
+  }
+
+  [data-desk-layer][data-pane-level="2"] > :first-child {
+    padding-top: 0.5rem;
+  }
+
+  /* Customize slides in from the right as it does on the phone; it only needs
+     room at its head, where the phone has the status bar. */
+  [data-vaul-drawer-direction="right"] {
+    padding-top: 1rem;
+  }
+
+  /* ── The player ──────────────────────────────────────────────────────── */
+
+  /* The scrubber is the longest thing on the screen; it thickens under the
+     pointer so it reads as something to grab. */
+  .player-range::-webkit-slider-runnable-track { height: 4px; }
+  .player-range::-moz-range-track { height: 4px; }
+  .player-range::-webkit-slider-thumb { margin-top: -4px; }
+
+  /* ── Search: a card over a dimmed page ──────────────────────────────── */
+
+  /* The sheet sets its own top and height inline, for the phone's keyboard.
+     There is no keyboard here, so those are overridden. */
+  .search-panel {
+    top: 10vh !important;
+    height: min(44rem, 80vh) !important;
+    left: 0;
+    right: 0;
+    width: min(44rem, calc(100vw - 3rem));
+    margin-inline: auto;
+    border: 1px solid hsl(var(--border));
+    border-radius: 1rem;
+    box-shadow: 0 28px 90px hsl(0 0% 0% / 0.65);
+    overflow: hidden;
+  }
+
+  .search-panel.overlay-in  { animation-name: viewer-in; }
+  .search-panel.overlay-out { animation-name: viewer-out; }
+
+  .overlay-fade-in  { animation: fade-only var(--in) var(--ease) both; }
+  .overlay-fade-out { animation: fade-only var(--out) var(--ease) reverse both; }
+
+  /* ── Pointer ─────────────────────────────────────────────────────────── */
+
+  :is(button, a[href], summary, [role="button"], select, label[for]) {
+    cursor: pointer;
+  }
+  :is(button, input, select):disabled {
+    cursor: default;
+  }
+
+  /* Visible focus, for the keyboard. `:focus-visible` is what keeps this off
+     a mouse click: a card you clicked does not grow a ring, one you reached
+     with J or Tab does. */
+  :is(button, a[href], input, select, summary, [tabindex="0"]):focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  /* The card's ring belongs on the card, not on the invisible button around it. */
+  [data-event-card]:focus-visible {
+    outline: none;
+  }
+  [data-event-card]:focus-visible article {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  /* Fields draw their focus on the box they sit in. */
+  input[type="search"]:focus-visible {
+    outline: none;
+  }
+
+  .player-range:focus-visible {
+    outline: none;
+  }
+  .player-range:focus-visible::-webkit-slider-thumb {
+    box-shadow: 0 0 0 4px hsl(var(--primary) / 0.45);
+  }
+  .player-range:focus-visible::-moz-range-thumb {
+    box-shadow: 0 0 0 4px hsl(var(--primary) / 0.45);
+  }
+}
+
+@keyframes fade-only {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* Hover only where there is a hover: a finger on a touch laptop's screen leaves
+   the state stuck on, which is why none of this is unconditional. */
+@screen desk {
+  @media (hover: hover) {
+    /* Controls lift a little under the pointer. Not the cards (they have their
+       own treatment) and not the flyer. */
+    :is(button, a[href], [role="button"]):not(:disabled):not([data-event-card]):not([data-pane-flyer]):hover {
+      filter: brightness(1.18);
+    }
+
+    /* A thing you can press says so before you press it. */
+    [data-event-card]:hover article {
+      border-color: hsl(var(--primary) / 0.5);
+      transform: translateY(-1px);
+    }
+
+    [data-pane-flyer]:hover {
+      filter: brightness(1.08);
+    }
+
+    /* Date rail chips, lineup chips and filter chips already have colour
+       changes; this gives the unselected ones an edge as well. */
+    button[aria-pressed="false"]:not(:disabled):hover {
+      border-color: hsl(var(--primary) / 0.6);
+    }
+
+    .player-range:hover::-webkit-slider-runnable-track { height: 6px; }
+    .player-range:hover::-moz-range-track { height: 6px; }
+    .player-range:hover::-webkit-slider-thumb { margin-top: -3px; transform: scale(1.25); }
+  }
+}

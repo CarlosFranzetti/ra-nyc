@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { Loader, Search, X } from "lucide-react";
 import { EventCard } from "@/components/EventCard";
 import { MIN_QUERY, useSearch } from "@/hooks/useSearch";
@@ -168,6 +169,8 @@ export function SearchSheet({
    * vaul sheets that all slide out, read as the app dropping a frame rather
    * than as a thing closing.
    */
+  // Desktop: the search is a card over a dimmed page, not the whole screen.
+  const desktop = useIsDesktop();
   const [present, setPresent] = useState(open);
   const [leaving, setLeaving] = useState(false);
   useEffect(() => {
@@ -267,6 +270,17 @@ export function SearchSheet({
 
   return (
     createPortal(
+      <>
+      {desktop && (
+        <div
+          aria-hidden="true"
+          onClick={() => onOpenChange(false)}
+          className={cn(
+            "fixed inset-0 z-[79] bg-black/60",
+            leaving ? "overlay-fade-out" : "overlay-fade-in",
+          )}
+        />
+      )}
       <div
         role="dialog"
         aria-modal="true"
@@ -294,7 +308,7 @@ export function SearchSheet({
           height: "var(--vvh, 100dvh)",
         }}
         className={cn(
-          "fixed inset-x-0 z-[80] flex flex-col bg-background",
+          "search-panel fixed inset-x-0 z-[80] flex flex-col bg-background",
           leaving ? "overlay-out" : "overlay-in",
         )}
       >
@@ -457,7 +471,8 @@ export function SearchSheet({
             </p>
           )}
         </div>
-      </div>,
+      </div>
+      </>,
       document.body,
     )
   );

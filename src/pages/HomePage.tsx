@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { format, isSameDay } from "date-fns";
+import { addDays, format, isSameDay } from "date-fns";
 import { CloudOff } from "lucide-react";
 import { DatePicker } from "@/components/DatePicker";
 import { EmptyState } from "@/components/EmptyState";
@@ -18,7 +19,10 @@ import type { MapFocus } from "@/components/MapSheet";
 import { PlayerBar } from "@/components/PlayerBar";
 import { SearchSheet } from "@/components/SearchSheet";
 import { VenueSheet } from "@/components/VenueSheet";
+import { ShortcutsHelp } from "@/components/ShortcutsHelp";
 import { SplashScreen } from "@/components/SplashScreen";
+import { PaneTarget } from "@/components/ui/drawer";
+import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
 import {
   useEventCacheUpdates,
@@ -27,10 +31,30 @@ import {
   useWarmDayImages,
   useWeekScan,
 } from "@/hooks/useEvents";
+import { useDesktopShortcuts } from "@/hooks/useDesktopShortcuts";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { applyFilters, filterCounts, type FilterKey } from "@/lib/filters";
 import { currentNight } from "@/lib/night";
 import { cn } from "@/lib/utils";
 import type { Artist, Event } from "@/types/event";
+
+/** The address for an open event: `?e=<id>&d=<night>`. Pushes, so Back works. */
+function withEventParams(current: URLSearchParams, event: Event): URLSearchParams {
+  const next = new URLSearchParams(current);
+  next.set("e", event.id);
+  const day = event.date.slice(0, 10);
+  if (day) next.set("d", day);
+  return next;
+}
+
+function clearEventParams(current: URLSearchParams): URLSearchParams {
+  const next = new URLSearchParams(current);
+  next.delete("e");
+  next.delete("d");
+  return next;
+}
+
+const noop = () => {};
 
 export default function HomePage() {
   // The night the app opened on, which before 3:30am is yesterday's date — see
@@ -48,8 +72,31 @@ export default function HomePage() {
   const [mapOpen, setMapOpen] = useState(false);
   const [mapEverOpened, setMapEverOpened] = useState(false);
   const [mapFocus, setMapFocus] = useState<MapFocus | null>(null);
-  const openMap = (focus: MapFocus | null) => { setMapFocus(focus); setMapEverOpened(true); setMapOpen(true); };
   const [filters, setFilters] = useState<FilterKey[]>([]);
+
+  // Desktop: the detail pane is a column of the page and the sheets draw into
+  // it. `paneEl` is that column; the sheets find it through `PaneTarget`.
+  const desktop = useIsDesktop();
+  const [paneEl, setPaneEl] = useState<HTMLElement | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const { toggle: togglePlay } = usePlayer();
+  const [params, setParams] = useSearchParams();
+
+  // The map is the pane's resting state on desktop, so "open the map" there
+  // means "put everything else away"; on the phone it is a sheet as before.
+  const openMap = (focus: MapFocus | null) => {
+    setMapFocus(focus);
+    if (desktop) {
+      setSheetOpen(false);
+      setArtistOpen(false);
+      setVenueOpen(false);
+      setParams((p) => clearEventParams(p));
+      return;
+    }
+    setMapEverOpened(true);
+    setMapOpen(true);
+  };
 
   const { layoutDensity } = useTheme();
   const dateString = format(selectedDate, "yyyy-MM-dd");
@@ -81,6 +128,8 @@ export default function HomePage() {
     // The document is the scroller (the header is `sticky` against it), so
     // this is the right call; nothing sets `scroll-behavior`, so it is a jump.
     window.scrollTo({ top: 0 });
+    // On desktop the list is its own scroller instead.
+    listRef.current?.scrollTo({ top: 0 });
   }, [queryClient]);
 
   // Go and ask about the coming week once, on open, and take the answer when
@@ -106,16 +155,37 @@ export default function HomePage() {
 
   // Stable, or memoising EventCard achieves nothing — a fresh function
   // reference each render invalidates every card.
-  const handleEventSelect = useCallback((event: Event) => {
-    setSelectedEvent(event);
-    setSheetOpen(true);
-  }, []);
+  const handleEventSelect = useCallback(
+    (event: Event) => {
+      setSelectedEvent(event);
+      setSheetOpen(true);
+      if (desktop) {
+        // A new event replaces whatever was stacked over the last one, or the
+        // artist you were reading would sit on top of the event you just chose.
+        setArtistOpen(false);
+        setVenueOpen(false);
+        setParams((p) => withEventParams(p, event));
+      }
+    },
+    [desktop, setParams],
+  );
+
+  const closeEvent = useCallback(() => {
+    setSheetOpen(false);
+    if (desktop) {
+      setArtistOpen(false);
+      setVenueOpen(false);
+      setParams((p) => clearEventParams(p));
+    }
+  }, [desktop, setParams]);
 
   // A grid rather than `space-y`, because on a wide screen the same list has to
   // become two and then three columns — and `space-y` only knows about the
   // vertical gaps between siblings in one flow.
   const listClass = cn(
-    "grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3",
+    // `desk:grid-cols-1`: on desktop the list is one readable column beside the
+    // detail pane, not a stretched grid.
+    "grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 desk:grid-cols-1",
     // Tight's gap is 5% of a card, not 5% more of the gap it had.
     //
     // The first pass at "5% more space between events" multiplied the gap
@@ -188,6 +258,83 @@ export default function HomePage() {
     );
   }, []);
 
+  // The address follows the pane, on desktop only. `?e=<id>&d=<day>` names the
+  // open event and its night; the phone never reads or writes it, so a phone
+  // behaves exactly as it did. Back and Forward walk through the events you
+  // opened, because selecting pushes an entry (see `withEventParams`).
+  const urlEventId = desktop ? params.get("e") : null;
+  const urlDay = desktop ? params.get("d") : null;
+  // What the address asked for and the night has not yet produced.
+  const [wantedId, setWantedId] = useState<string | null>(null);
+  const handledUrl = useRef<string | null | undefined>(undefined);
+  const selectedRef = useRef(selectedEvent);
+  selectedRef.current = selectedEvent;
+  // Acts on the address *changing*, never on its value alone. React Router
+  // commits a navigation a render after the click that caused it, so reacting
+  // to "the address says no event" would close an event in the frame between
+  // opening it and the address catching up.
+  useEffect(() => {
+    if (!desktop) {
+      handledUrl.current = undefined;
+      return;
+    }
+    const previous = handledUrl.current;
+    handledUrl.current = urlEventId;
+    if (previous === urlEventId) return;
+    if (!urlEventId) {
+      // Back past the first selection: nothing is selected any more.
+      setSheetOpen(false);
+      setArtistOpen(false);
+      setVenueOpen(false);
+      setWantedId(null);
+      return;
+    }
+    if (selectedRef.current?.id === urlEventId) {
+      setSheetOpen(true);
+      return;
+    }
+    // A link to another night: go there, and the event arrives with its list.
+    if (urlDay && /^\d{4}-\d{2}-\d{2}$/.test(urlDay) && urlDay !== dateString) {
+      setSelectedDate(new Date(`${urlDay}T12:00:00`));
+    }
+    setWantedId(urlEventId);
+  }, [desktop, urlEventId, urlDay, dateString]);
+  useEffect(() => {
+    if (!wantedId) return;
+    const found = allEvents.find((e) => e.id === wantedId);
+    if (!found) return;
+    setWantedId(null);
+    setArtistOpen(false);
+    setVenueOpen(false);
+    setSelectedEvent(found);
+    setSheetOpen(true);
+  }, [wantedId, allEvents]);
+
+  // The list is its own scroller on desktop, so a new night starts at its top.
+  useEffect(() => {
+    if (desktop) listRef.current?.scrollTo({ top: 0 });
+  }, [desktop, dateString]);
+
+  useDesktopShortcuts({
+    enabled: desktop,
+    listRef,
+    searchOpen,
+    helpOpen,
+    onSearch: () => setSearchOpen(true),
+    onHelp: () => setHelpOpen((open) => !open),
+    onCloseHelp: () => setHelpOpen(false),
+    onDay: (delta) => setSelectedDate((current) => addDays(current, delta)),
+    onTogglePlay: togglePlay,
+    // Escape peels one layer: the venue or the DJ first, then the event.
+    onEscape: () => {
+      if (venueOpen) setVenueOpen(false);
+      else if (artistOpen) setArtistOpen(false);
+      else if (sheetOpen) closeEvent();
+      else return false;
+      return true;
+    },
+  });
+
   const hasEvents = allEvents.length > 0;
   const isEmpty = Boolean(data && allEvents.length === 0);
   // A filtered-to-nothing night is not an empty night, and saying "no events"
@@ -204,7 +351,12 @@ export default function HomePage() {
           with dragging the date rail, and losing a day under your thumb
           mid-scroll is a worse failure than an extra tap. The rail is the way
           to move between days now, and it is draggable. */}
-      <div className="min-h-screen bg-background pb-[var(--player-h)]">
+      <PaneTarget value={desktop ? paneEl : null}>
+      {/* `desk:` turns the page into a fixed frame — header, then the list
+          column and the detail pane side by side — and the two columns scroll
+          on their own. On the phone these classes do not apply and the page is
+          the one document it always was. */}
+      <div className="min-h-screen bg-background pb-[var(--player-h)] desk:flex desk:h-dvh desk:min-h-0 desk:flex-col desk:overflow-hidden">
         <Header
           selectedDate={selectedDate}
           onDateChange={setSelectedDate}
@@ -213,7 +365,14 @@ export default function HomePage() {
           // The count the caption alternates to. Filtered, because it answers
           // "how many am I looking at" rather than "how many exist".
           eventCount={visibleEvents.length}
+          onShortcuts={() => setHelpOpen(true)}
         />
+
+        <div className="desk:grid desk:min-h-0 desk:flex-1 desk:grid-cols-[var(--desk-list-w)_minmax(0,1fr)]">
+        <div ref={listRef} data-desk-list="" className="desk:min-h-0 desk:overflow-y-auto desk:overscroll-contain">
+        {/* One sticky band on desktop: the rail and the chips stay put while the
+            list scrolls under them. */}
+        <div className="desk:sticky desk:top-0 desk:z-10 desk:bg-background/95 desk:backdrop-blur-md">
 
         {/* Just the rail now.
             The caption that used to sit above it — the date, a rule, the event
@@ -250,6 +409,7 @@ export default function HomePage() {
             )}
           </div>
         )}
+        </div>
 
         <main className={cn("shell", mainPadding)}>
           <div
@@ -282,7 +442,12 @@ export default function HomePage() {
             ) : hasEvents ? (
               <div key={listKey} className={cn(listClass, "stagger-animation")}>
                 {visibleEvents.map((event) => (
-                  <EventCard key={event.id} event={event} onSelect={handleEventSelect} />
+                  <EventCard
+                    key={event.id}
+                    event={event}
+                    onSelect={handleEventSelect}
+                    selected={desktop && sheetOpen && selectedEvent?.id === event.id}
+                  />
                 ))}
               </div>
             ) : (
@@ -294,11 +459,29 @@ export default function HomePage() {
             )}
           </div>
         </main>
+        </div>
+
+        {/* The detail pane. Empty of its own: the map is its resting state and
+            the event, the DJ and the venue are layers drawn over it. What shows
+            here is only what is behind them while the map's chunk loads. */}
+        {desktop && (
+          <aside
+            ref={setPaneEl}
+            aria-label="Details"
+            data-desk-pane=""
+            className="relative isolate min-h-0 overflow-hidden border-l border-border/50 bg-card/30"
+          >
+            <p className="absolute inset-0 grid place-items-center text-sm text-muted-foreground">
+              Pick an event to see it here.
+            </p>
+          </aside>
+        )}
+        </div>
 
         <EventDetailsSheet
           event={selectedEvent}
           open={sheetOpen}
-          onOpenChange={setSheetOpen}
+          onOpenChange={(next) => (next ? setSheetOpen(true) : closeEvent())}
           onSelectArtist={(artist) => {
             setSelectedArtist(artist);
             setArtistOpen(true);
@@ -311,14 +494,15 @@ export default function HomePage() {
 
         {/* Stacked over the event, like the artist sheet — dismissing returns
             to the event rather than to the listings. */}
-        {mapEverOpened && (
+        {(mapEverOpened || desktop) && (
           <Suspense fallback={null}>
             <MapSheet
-              open={mapOpen}
-              onOpenChange={setMapOpen}
+              // On desktop the map is the pane's floor and never closes.
+              open={desktop ? true : mapOpen}
+              onOpenChange={desktop ? noop : setMapOpen}
               tonight={data?.events ?? []}
               focus={mapFocus}
-              onShowEvent={(e) => { setSelectedEvent(e); setSheetOpen(true); }}
+              onShowEvent={handleEventSelect}
             />
           </Suspense>
         )}
@@ -358,10 +542,11 @@ export default function HomePage() {
             setSearchOpen(false);
             const day = event.date.slice(0, 10);
             if (day) setSelectedDate(new Date(`${day}T12:00:00`));
-            setSelectedEvent(event);
-            setSheetOpen(true);
+            handleEventSelect(event);
           }}
         />
+
+        {helpOpen && <ShortcutsHelp onClose={() => setHelpOpen(false)} />}
 
         {/* Docked to the bottom, over everything. Renders nothing until
             something is playing.
@@ -382,6 +567,7 @@ export default function HomePage() {
             outside both. */}
         {createPortal(<PlayerBar />, document.body)}
       </div>
+      </PaneTarget>
     </>
   );
 }

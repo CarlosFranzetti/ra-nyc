@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { MapPin, Navigation, Ticket } from "lucide-react";
-import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
+import { Drawer, DrawerContent, DrawerTitle, PanelBack } from "@/components/ui/drawer";
 import { useDistance } from "@/hooks/useDistance";
 import { hostOf, outbound } from "@/lib/analytics";
 import { LyftMark, UberMark } from "@/components/RideMarks";
@@ -142,9 +142,10 @@ export function VenueSheet({
     "flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-lg border border-border/50 bg-card py-2 text-[0.6875rem] font-medium text-foreground transition-smooth active:scale-[0.98] active:bg-accent";
 
   return (
-    <Drawer open={open} onOpenChange={onOpenChange} scaleBackground={false}>
-      <DrawerContent layer="over" className="max-h-[calc(80vh_-_var(--player-h))]">
+    <Drawer open={open} onOpenChange={onOpenChange} scaleBackground={false} panel>
+      <DrawerContent layer="over" paneLevel={2} className="max-h-[calc(80vh_-_var(--player-h))]">
         <div className="gutter flex flex-shrink-0 items-center gap-2 border-b border-border/50 pb-3 pt-1">
+          <PanelBack label="Back" />
           <MapPin className="h-4 w-4 flex-shrink-0 text-venue" />
           <DrawerTitle className="min-w-0 flex-1 truncate text-base font-semibold text-venue">
             {venue ?? "Venue"}

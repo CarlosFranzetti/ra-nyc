@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import { DESKTOP_QUERY } from "./src/lib/desktopQuery";
 
 /**
  * Literal pixels, for the scales that say how big a thing *is* rather than how
@@ -70,6 +71,9 @@ export default {
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
   theme: {
     extend: {
+      // `desk:` is the desktop layout, and the same media query `useIsDesktop`
+      // asks JS. See src/lib/desktopQuery.ts.
+      screens: { desk: { raw: DESKTOP_QUERY } },
       colors: {
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",

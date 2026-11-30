@@ -127,8 +127,8 @@ export function ArtistSheet({ artist, open, onOpenChange }: ArtistSheetProps) {
   const shownSets = allSetsShown ? sets : sets.slice(0, COLLAPSED_SETS);
 
   return (
-    <Drawer open={open} onOpenChange={onOpenChange} scaleBackground={false}>
-      <DrawerContent layer="over" className="max-h-[calc(92vh_-_var(--player-h))]">
+    <Drawer open={open} onOpenChange={onOpenChange} scaleBackground={false} panel>
+      <DrawerContent layer="over" paneLevel={2} className="max-h-[calc(92vh_-_var(--player-h))]">
         {/* Sticky header so "back" is always reachable without scrolling up. */}
         <div className="gutter flex flex-shrink-0 items-center gap-2 border-b border-border/50 pb-3 pt-1">
           <button
