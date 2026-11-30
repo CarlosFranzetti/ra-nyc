@@ -668,6 +668,42 @@ check("no analytics request carried a favourite's name or id",
   await context.close();
 }
 
+// ─── 8. Pictures at 1440x900 and 390x844 (only when SHOTS is set) ───────────
+
+if (SHOTS) {
+  const seed = {
+    "ra-nyc:favourites": doc({
+      events: {
+        e0: { id: "e0", title: "Theo Parrish All Day", date: NIGHT, startTime: EVENTS[0].startTime, endTime: EVENTS[0].endTime, url: "https://ra.co/events/e0", imageUrl: null, venueId: "100", venueName: "Nowadays", venueArea: "Queens", artists: [{ id: "p1", name: "Penelope" }], savedAt: 9 },
+        old: { id: "old", title: "A night last month", date: "2026-10-31", startTime: "2026-10-31T22:00:00.000", endTime: "", url: "https://ra.co/events/old", imageUrl: null, venueId: "200", venueName: "Public Records", venueArea: "", artists: [], savedAt: 1 },
+      },
+      artists: { p1: { id: "p1", name: "Penelope", savedAt: 5 } },
+      venues: { 200: { id: "200", name: "Public Records", savedAt: 6 } },
+      sets: { "soundcloud:sc-p1-1": { provider: "soundcloud", id: "sc-p1-1", title: "Penelope Set 1", url: "https://soundcloud.com/p1/set-1", embedUrl: "", artistName: "Penelope", artistId: "p1", duration: 3600, artwork: null, savedAt: 7 } },
+    }),
+    "ra-recent-searches": JSON.stringify(["feedbak"]),
+  };
+  for (const [width, height, touch, tag] of [[1440, 900, false, "1440"], [390, 844, true, "390"]]) {
+    const { context, page } = await boot({ width, height, touch, seed });
+    await card(page, "Theo Parrish All Day").click();
+    await page.waitForSelector("[data-favourite-star]");
+    await sleep(800);
+    await shot(page, `${tag}-event-starred`);
+    await page.keyboard.press("Escape");
+    if (touch) await page.getByRole("button", { name: "Close", exact: true }).click().catch(() => {});
+    await sleep(700);
+    await openFavourites(page);
+    await page.waitForSelector("[data-stop]");
+    await sleep(500);
+    await shot(page, `${tag}-favourites`);
+    await page.locator("[data-favourites-section='night-out']").scrollIntoViewIfNeeded();
+    await page.evaluate(() => document.querySelector("[data-favourites-section='night-out']").scrollIntoView({ block: "start" }));
+    await sleep(300);
+    await shot(page, `${tag}-night-out`);
+    await context.close();
+  }
+}
+
 check("no page error anywhere", errors.length === 0, errors.slice(0, 3).join(" | "));
 console.log(`  (refused outside hosts: ${[...new Set(outside)].join(", ") || "none"})`);
 
