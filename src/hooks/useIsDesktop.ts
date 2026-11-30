@@ -11,10 +11,11 @@ import { DESKTOP_QUERY } from "@/lib/desktopQuery";
  * answer is the phone layout, which is the safe one.
  */
 export function useIsDesktop(): boolean {
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
+  return useSyncExternalStore(watchDesktop, isDesktopNow, () => false);
 }
 
-function subscribe(onChange: () => void): () => void {
+/** Calls `onChange` whenever the answer may have changed; returns the unsubscribe. */
+export function watchDesktop(onChange: () => void): () => void {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return () => {};
   }
@@ -23,7 +24,8 @@ function subscribe(onChange: () => void): () => void {
   return () => query.removeEventListener("change", onChange);
 }
 
-function getSnapshot(): boolean {
+/** The answer right now. False wherever there is no `matchMedia` to ask. */
+export function isDesktopNow(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return false;
   }

@@ -372,7 +372,7 @@ export default function HomePage() {
         <div ref={listRef} data-desk-list="" className="desk:min-h-0 desk:overflow-y-auto desk:overscroll-contain">
         {/* One sticky band on desktop: the rail and the chips stay put while the
             list scrolls under them. */}
-        <div className="desk:sticky desk:top-0 desk:z-10 desk:bg-background/95 desk:backdrop-blur-md">
+        <div data-desk-band="" className="desk:sticky desk:top-0 desk:z-10 desk:bg-background/95 desk:backdrop-blur-md">
 
         {/* Just the rail now.
             The caption that used to sit above it — the date, a rule, the event
