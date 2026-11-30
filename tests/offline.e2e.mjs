@@ -154,7 +154,7 @@ const payload = (stale, day = TODAY, title = stale ? "Saved Night" : "Live Night
         // `EventThumb`'s "direct" attempt fails the same way a hotlink-blocked
         // load would in production, and falls back to `/api/image?u=...` —
         // which this server serves for real, same-origin, and which the
-        // worker's `ra-img-v1` cache can actually intercept and store.
+        // worker's `ra-img-v2` cache can actually intercept and store.
         imageUrl: FLYER_URL,
         venue: { name: "Nowadays", area: "New York" },
         artists: [],
@@ -223,6 +223,13 @@ await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
 const browser = await chromium.launch({ executablePath: findChromium() });
 const context = await browser.newContext({ serviceWorkers: "allow" });
 const page = await context.newPage();
+// A returning visitor's `ra-img-v1` — full-size flyers, the slow path — is
+// there before the new worker activates; activation must delete it.
+await page.addInitScript(() => {
+  if (sessionStorage.getItem("seeded-old-img")) return;
+  sessionStorage.setItem("seeded-old-img", "1");
+  caches.open("ra-img-v1").then((c) => c.put("https://images.ra.co/old.jpg", new Response("old")));
+});
 
 // ── first visit: everything from the network, worker installs behind it
 await page.goto(BASE, { waitUntil: "load" });
@@ -234,6 +241,12 @@ const registered = await page.evaluate(async () => {
   return Boolean(reg.active);
 });
 check("a service worker takes control", registered === true);
+{
+  await page.waitForTimeout(500);
+  const names = await page.evaluate(() => caches.keys());
+  check("the old full-size flyer cache (ra-img-v1) is deleted on activate",
+    !names.includes("ra-img-v1") && names.includes("ra-img-v2"), names.join(", "));
+}
 
 // Give the worker a moment to populate its caches from the requests it saw.
 await page.waitForTimeout(1500);
@@ -257,14 +270,15 @@ const cachedDay = await page.evaluate(async () => {
 check("the day's listings were saved", cachedDay > 0, `${cachedDay} entries`);
 
 // The flyer's "direct" load (images.ra.co) is unreachable from this sandbox,
-// so `EventThumb` should have fallen back to `/api/image?u=...` — same-origin,
+// (and so is the resizer, imgproxy.ra.co), so `EventThumb` should have fallen
+// back to `/api/image?u=...&w=160` — same-origin,
 // and the one path a flyer request can actually take through the worker here.
 const proxiedFlyer = await page.evaluate(async (flyerUrl) => {
   const names = await caches.keys();
   const img = names.find((n) => n.startsWith("ra-img"));
   if (!img) return false;
   const cache = await caches.open(img);
-  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}`;
+  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}&w=160`;
   return Boolean(await cache.match(url));
 }, FLYER_URL);
 check("the flyer's proxied fallback landed in the image cache", proxiedFlyer);
@@ -288,7 +302,7 @@ for (let i = 0; i < 3; i += 1) {
     const img = names.find((n) => n.startsWith("ra-img"));
     if (!img) return false;
     const cache = await caches.open(img);
-    const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}`;
+    const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}&w=160`;
     return Boolean(await cache.match(url));
   }, FLYER_URL);
   stayed = stayed && present;
@@ -352,11 +366,11 @@ check("the app loads and shows listings with no network at all", rendered);
 const shellVisible = await offlinePage.locator(".logo-mark").count();
 check("the shell renders offline, not a browser error page", shellVisible > 0);
 
-// The cache-first point of `ra-img-v1`: with the network cut entirely, the
+// The cache-first point of `ra-img-v2`: with the network cut entirely, the
 // same proxied request still resolves from the worker's cache rather than
 // failing — this is what "feels instant" cashes out to.
 const imageOffline = await offlinePage.evaluate(async (flyerUrl) => {
-  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}`;
+  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}&w=160`;
   const response = await caches.match(url);
   return Boolean(response);
 }, FLYER_URL);
@@ -453,7 +467,7 @@ check("and its neighbours are not prefetched", neighbours.length === 0, neighbou
 // more real request land through the worker's own `handleImage`, and confirm
 // the cap held and eviction favoured the oldest-*touched* entry, not just
 // whatever showed up first.
-const IMG_CACHE_CAP = 300; // keep in sync with MAX_IMG_ENTRIES in public/sw.js
+const IMG_CACHE_CAP = 600; // keep in sync with MAX_IMG_ENTRIES in public/sw.js
 const eviction = await page.evaluate(async ({ cap, flyerUrl }) => {
   const names = await caches.keys();
   const imgCacheName = names.find((n) => n.startsWith("ra-img"));
@@ -465,7 +479,7 @@ const eviction = await page.evaluate(async ({ cap, flyerUrl }) => {
   }
   // A fresh URL the worker hasn't seen — forces a real cache-miss fetch
   // through `handleImage`, which is what actually triggers `trim`.
-  await fetch(`/api/image?u=${encodeURIComponent(flyerUrl)}&flush=1`);
+  await fetch(`/api/image?u=${encodeURIComponent(flyerUrl)}&w=320&flush=1`);
 
   // The trim after a cache-miss `put` is fire-and-forget; give it a beat.
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -484,6 +498,27 @@ check(
     eviction.oldestDummyGone &&
     eviction.newestPresent,
   JSON.stringify(eviction),
+);
+
+const full = await page.evaluate(async ({ flyerUrl }) => {
+  const cache = await caches.open("ra-full-v1");
+  for (let i = 0; i < 30; i++) {
+    await cache.put(`https://images.ra.co/full-dummy-${i}.jpg`, new Response("x"));
+  }
+  await fetch(`/api/image?u=${encodeURIComponent(flyerUrl)}`);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const keys = await cache.keys();
+  const resized = await (await caches.open("ra-img-v2")).keys();
+  return {
+    count: keys.length,
+    newestPresent: keys.some((k) => k.url.endsWith(encodeURIComponent(flyerUrl))),
+    leakedIntoResized: resized.some((k) => k.url.endsWith(encodeURIComponent(flyerUrl))),
+  };
+}, { flyerUrl: FLYER_URL });
+check(
+  "full-size originals are kept in their own cache, capped at 20, and not in the resized one",
+  full.count === 20 && full.newestPresent && !full.leakedIntoResized,
+  JSON.stringify(full),
 );
 
 await browser.close();
