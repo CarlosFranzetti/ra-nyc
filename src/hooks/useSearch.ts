@@ -2,8 +2,21 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { Event } from "@/types/event";
 
+/** How far back an answer looked, and whether asking further could find more. */
+export interface SearchRange {
+  back: number;
+  more: boolean;
+  /** The value to pass as `back` for "Search further back"; null at the edge. */
+  next: number | null;
+}
+
+/** Days of the past a search covers until the person asks for more. */
+export const DEFAULT_BACK = 30;
+
 export interface SearchResponse {
   q: string;
+  /** Absent from a server that predates ranges. */
+  range?: SearchRange;
   upcoming: Event[];
   past: Event[];
   truncated: boolean;
@@ -26,13 +39,30 @@ const DEBOUNCE_MS = 350;
 
 const STALE_TIME = 10 * 60 * 1000;
 
-async function fetchSearch(q: string, signal?: AbortSignal): Promise<SearchResponse> {
-  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal });
+/**
+ * The request carries the term lowercased with whitespace collapsed, so
+ * "Theo Parrish" and "theo  parrish" are one edge-cache entry rather than two
+ * trips to RA. The server applies the same rule (`cacheTerm`).
+ */
+export function requestTerm(term: string): string {
+  return term.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/** `back` is left off the URL at its default, so the default shares one edge entry. */
+export function searchUrl(q: string, back: number = DEFAULT_BACK): string {
+  const base = `/api/search?q=${encodeURIComponent(requestTerm(q))}`;
+  return back === DEFAULT_BACK ? base : `${base}&back=${back}`;
+}
+
+async function fetchSearch(q: string, back: number, signal?: AbortSignal): Promise<SearchResponse> {
+  const res = await fetch(searchUrl(q, back), { signal });
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? "Search failed");
   }
-  return (await res.json()) as SearchResponse;
+  // `q` is what the person typed, not the folded copy the server echoes, so the
+  // recent-searches list keeps their capitals.
+  return { ...((await res.json()) as SearchResponse), q };
 }
 
 /** Holds back a fast-changing value until it settles. */
@@ -53,13 +83,13 @@ function useDebounced<T>(value: T, delay: number): T {
  * one question. `keepPreviousData` holds the last results on screen while the
  * next lands, so refining a query doesn't flash an empty list.
  */
-export function useSearch(query: string) {
+export function useSearch(query: string, back: number = DEFAULT_BACK) {
   const term = useDebounced(query.trim(), DEBOUNCE_MS);
   const enabled = term.length >= MIN_QUERY;
 
   const result = useQuery({
-    queryKey: ["search", term],
-    queryFn: ({ signal }) => fetchSearch(term, signal),
+    queryKey: ["search", term, back],
+    queryFn: ({ signal }) => fetchSearch(term, back, signal),
     enabled,
     staleTime: STALE_TIME,
     placeholderData: keepPreviousData,

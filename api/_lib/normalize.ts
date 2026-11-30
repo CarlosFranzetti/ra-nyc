@@ -101,3 +101,14 @@ export function withinEditDistance(a: string, b: string, max: number): boolean {
   }
   return previous[b.length]! <= max;
 }
+
+/**
+ * The search term as the edge cache and the matcher see it: trimmed, lowercase,
+ * every run of whitespace collapsed to one space. "Theo Parrish" and
+ * "theo  parrish" are then one cache entry. Matching is case-insensitive
+ * already, so results do not change. `src/hooks/useSearch.ts` carries the same
+ * rule for the request (`requestTerm`); keep them in step.
+ */
+export function cacheTerm(term: string): string {
+  return term.trim().replace(/\s+/g, " ").toLowerCase();
+}
