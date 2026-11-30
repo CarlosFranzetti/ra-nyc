@@ -241,6 +241,12 @@ await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
 
 const browser = await chromium.launch({ executablePath: findChromium() });
 const context = await browser.newContext({ serviceWorkers: "allow" });
+// Refused here, on purpose and at once. This suite used to lean on RA's image
+// hosts being "unreachable from this sandbox", and they are, but how they fail
+// is the network's choice: sometimes immediately, sometimes after a
+// twenty-second hang, which made the flyer's fallback arrive after the checks
+// that wait for it. A suite must not depend on what the network allows.
+await context.route(/^https:\/\/(images|imgproxy)\.ra\.co\//, (route) => route.abort());
 const page = await context.newPage();
 // A returning visitor's `ra-img-v1` — full-size flyers, the slow path — is
 // there before the new worker activates; activation must delete it.
@@ -263,9 +269,36 @@ check("a service worker takes control", registered === true);
 
 // Give the worker a moment to populate its caches from the requests it saw.
 await page.waitForTimeout(1500);
+
+// Before any reload: the first visit's request for tonight left before the
+// worker controlled the page, so the worker never saw it. The page hands over
+// what it downloaded. This night used to be saved only because the app fetched
+// the days either side on speculation, and those went through the worker.
+const seeded = await page
+  .waitForFunction(
+    async (day) => {
+      const name = (await caches.keys()).find((n) => n.startsWith("ra-data"));
+      if (!name) return false;
+      return Boolean(await (await caches.open(name)).match(`/api/events?date=${day}`));
+    },
+    TODAY,
+    { timeout: 10000 },
+  )
+  .then(() => true)
+  .catch(() => false);
+check("the first visit's listing is saved for offline without being asked for twice",
+  seeded && (hitsByDate.get(TODAY) ?? 0) === 1, `saved=${seeded}, ${hitsByDate.get(TODAY) ?? 0} request(s) for tonight`);
+
 await page.reload({ waitUntil: "load" });
 await page.waitForSelector("text=Live Night", { timeout: 20000 });
 
+// The image cache is made when the first flyer comes back through the proxy,
+// which is after the direct attempt and the resizer have both failed here. It
+// used to exist by now only because the whole day's flyers were warmed at
+// open; wait for the event, not for a guess at how long it takes.
+await page
+  .waitForFunction(async () => (await caches.keys()).some((n) => n.startsWith("ra-img-v2")), null, { timeout: 20000 })
+  .catch(() => {});
 const cacheNames = await page.evaluate(() => caches.keys());
 check("the old full-size flyer cache (ra-img-v1) is deleted on activate, the new one is there",
   !cacheNames.includes("ra-img-v1") && cacheNames.includes("ra-img-v2"), cacheNames.join(", "));

@@ -534,6 +534,63 @@ async function handleImage(request, close = () => {}) {
   }
 }
 
+/**
+ * A listing the page already has, handed to the worker to keep.
+ *
+ * On a first visit the page asks for tonight before this worker controls it,
+ * so that request never passes through `fetch` below and the night was never
+ * saved here. Nobody noticed, because the app then fetched the days either
+ * side "to feel instant" and those did pass through; when the speculative
+ * fetches were removed (nothing is downloaded that the listener has not asked
+ * for), a first visit followed by a tunnel two days later, after the page's own
+ * one-day copy has expired, would have had nothing to show. So the page hands
+ * over what it has. It costs no request.
+ *
+ * It is checked as strictly as a response from the network would be, because a
+ * message is something the page chose to send: one date, nothing else in the
+ * query, a body that is a listing and not the degraded answer, a size nobody
+ * would call a listing above. And it never replaces a copy the network gave.
+ */
+const MAX_SEED_BYTES = 2 * 1024 * 1024;
+async function seedEvents(path, body) {
+  let url;
+  try {
+    url = new URL(path, self.location.origin);
+  } catch {
+    return;
+  }
+  if (url.origin !== self.location.origin || url.pathname !== "/api/events") return;
+  const keys = [...url.searchParams.keys()];
+  const date = url.searchParams.get("date") ?? "";
+  if (keys.length !== 1 || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+  if (body.length > MAX_SEED_BYTES || isDegraded(body)) return;
+  let parsed;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return;
+  }
+  if (!parsed || !Array.isArray(parsed.events) || parsed.date !== date) return;
+
+  const request = new Request(url.toString());
+  const history = isHistory(request);
+  const name = history ? HISTORY_CACHE : DATA_CACHE;
+  const cache = await caches.open(name);
+  if (await cache.match(request)) return;
+  await cache.put(
+    request,
+    new Response(body, { status: 200, headers: { "Content-Type": "application/json; charset=utf-8" } }),
+  );
+  await trim(name, history ? MAX_HISTORY_ENTRIES : MAX_DATA_ENTRIES);
+}
+
+self.addEventListener("message", (event) => {
+  const message = event.data;
+  if (!message || message.type !== "seed-events") return;
+  if (typeof message.url !== "string" || typeof message.body !== "string") return;
+  event.waitUntil(seedEvents(message.url, message.body).catch(() => undefined));
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;

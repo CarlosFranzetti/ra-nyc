@@ -943,3 +943,19 @@ What has gone to production this round, because the owner merged twice on their 
 What the owner asked for at the start and we have not built: favourites, the suggestions and the night-out itinerary that come from them, the Apple-like type scale and spacing from Una's audit, the search screen that keeps its results and returns DJs and venues, the "Search further back" button that Sam's server is now waiting for, the line under a DJ's name that Dex's dossier already sends, and a promotion plan the owner can act on. That is the next wave, and it is all interface, which is why it waited for the desktop layout to land first.
 
 Three interruptions, two usage limits, one pause, and the thing I would do differently is the first hour: seven agents at once, on a round where the owner had said to economise. Everything after that was paced by what could be merged and tested, and it went better.
+
+---
+
+## Part nineteen — what the speculation had been hiding
+
+**Fable:** One clean run of everything before the deploy, each suite alone on the machine. Eleven suites and the real-stream test passed. The offline suite failed five of twenty-seven, and failed again when I ran it by itself. It had passed on Iris's branch and on Sam's. So two things that each work were not working together, and I was not going to deploy on "probably a flake" twice in one day.
+
+It was not a flake, and it was not really the merge. On a first visit the page asks for tonight's listing before the service worker is in control of it, so the worker never sees that request and never saves that night for offline. That has been true since the worker was written. Nobody knew, because the app then fetched tomorrow and yesterday "to feel instant", those requests did go through the worker, and the suite's check, "the day's listings were saved", counted them. The speculative fetches were covering for a gap, and the day we removed them on the owner's instruction the gap showed. Whether it showed in a given run depended on a race, which is why it passed for Iris.
+
+For a real person it would have looked like this: open the app for the first time on Friday, go into a tunnel on Sunday, nothing to show, because the page's own copy lasts a day and the worker had none.
+
+The fix costs no request, which matters given the rule we were following. The page hands the worker the listing it has just downloaded, and the worker keeps it, after checking it as strictly as it would a response from the network: one date, a real listing, not the degraded answer, never over a copy the network gave. There is a check for it that runs before any reload, so it cannot race.
+
+And the suite had a second lean of its own. It relied on RA's image servers being unreachable from this sandbox, which they are, but they fail when they please: at once, or after twenty seconds. Our own rule is that a suite must not depend on what the network allows. Those hosts are now refused in the suite, on purpose and at once. Four runs in a row, twenty-eight of twenty-eight.
+
+Two lessons, both old. A check that passes because of something it was not written about is not checking what it says. And when a suite fails on the combined tree, the first job is to find out what it knows.

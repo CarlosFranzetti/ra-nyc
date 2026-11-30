@@ -61,7 +61,38 @@ async function fetchEvents(date: string, signal?: AbortSignal): Promise<EventsRe
     throw new Error(body?.error ?? "Failed to fetch events");
   }
 
-  return (await res.json()) as EventsResponse;
+  const data = (await res.json()) as EventsResponse;
+  handToWorker(date, data);
+  return data;
+}
+
+/**
+ * Gives the service worker a listing it did not see arrive.
+ *
+ * A first visit asks for tonight before the worker controls the page, so the
+ * worker never saved it; and since nothing is fetched on speculation any more,
+ * nothing else filled its cache either. This hands over what was just
+ * downloaded, for the price of one message and no request. A page the worker
+ * already controls has nothing to hand over: its request went through it.
+ *
+ * Production only. In development no worker is registered, and
+ * `serviceWorker.ready` would then never settle, holding every day's listing
+ * in a promise that waits for ever.
+ */
+function handToWorker(date: string, data: EventsResponse): void {
+  if (!import.meta.env.PROD) return;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  if (navigator.serviceWorker.controller) return;
+  if ((data as { stale?: boolean }).stale) return;
+  void navigator.serviceWorker.ready
+    .then((registration) => {
+      registration.active?.postMessage({
+        type: "seed-events",
+        url: `/api/events?date=${date}`,
+        body: JSON.stringify(data),
+      });
+    })
+    .catch(() => undefined);
 }
 
 export function useEvents(date: string) {
