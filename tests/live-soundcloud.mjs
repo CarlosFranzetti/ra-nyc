@@ -335,15 +335,33 @@ const scenarios = {
     const title = (await bar(page)).title;
     await context.setOffline(true);
     let said = false;
+    // How long the position actually stood still. Whether a set stalls at all
+    // is the widget's business: on 30 November the night's first set played
+    // straight through a fifty-second outage from what it had already fetched,
+    // on production and locally alike, and this scenario reported a missing
+    // notice for a stall that never happened. The notice is owed only when the
+    // sound really stopped for longer than the player waits before saying so.
+    let last = null;
+    let still = 0;
+    let longest = 0;
     for (let i = 0; i < 50; i += 1) {
       await page.waitForTimeout(1000);
-      if ((await bar(page))?.notice === "waiting") said = true;
+      const now = await bar(page);
+      if (now?.notice === "waiting") said = true;
+      if (last !== null && now && Math.abs(now.pos - last) < 0.2) still += 1;
+      else still = 0;
+      longest = Math.max(longest, still);
+      last = now?.pos ?? last;
     }
     await context.setOffline(false);
     const frozen = await bar(page);
     const b = await moving(page, 25);
     const final = await bar(page);
-    check("the bar says it is waiting while the stream is stalled", said, `notice ${frozen?.notice}`);
+    if (longest >= 14) {
+      check("the bar says it is waiting while the stream is stalled", said, `stood still ${longest}s, notice ${frozen?.notice}`);
+    } else {
+      console.log(`NOTE  this set played through the outage from its buffer (longest pause ${longest}s), so there was no stall to announce`);
+    }
     check("it carries on by itself, same set, no skip", b && final.title === title && final.notice === null, brief(final));
     await context.close();
   },

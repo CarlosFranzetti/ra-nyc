@@ -959,3 +959,15 @@ The fix costs no request, which matters given the rule we were following. The pa
 And the suite had a second lean of its own. It relied on RA's image servers being unreachable from this sandbox, which they are, but they fail when they please: at once, or after twenty seconds. Our own rule is that a suite must not depend on what the network allows. Those hosts are now refused in the suite, on purpose and at once. Four runs in a row, twenty-eight of twenty-eight.
 
 Two lessons, both old. A check that passes because of something it was not written about is not checking what it says. And when a suite fails on the combined tree, the first job is to find out what it knows.
+
+---
+
+## Part twenty — live
+
+**Fable:** It is deployed: pull request 94, the hundred and sixth landing, production READY.
+
+I checked it there rather than believing the merge. The image proxy refuses a width it does not know and hands back a flyer at 320 pixels in eighteen kilobytes where the original is 950. The security headers are on every response. A junk parameter is a 400. A search for "nowadays" says it looked thirty days back and that there is more if asked. A first open of the live site on a quiet Monday: one request for the listing, three flyers, sixty-three kilobytes, nothing failed, and not one report from the security policy on the phone layout or the desktop one. The desktop layout is up with the real map beside the list, and SILO is in Brooklyn.
+
+The real-stream run against production came back nineteen of twenty, and I did not wave it through. The one failure said the bar never announced a stalled stream during a fifty-second outage. I logged the position every second: the set never stalled. It played straight through the outage from what it had already fetched, on production and on my own machine alike. Yesterday's first DJ stalled; today's does not. So the scenario was asserting that a notice appears whether or not there was anything to announce. It now asks for the notice only when the sound really stood still.
+
+That is the fourth time this round that a test, not the app, was the thing leaning on luck: on a busy machine, on a race, on how a server chooses to fail, on which set happens to be first tonight. Each one looked like a regression for a few minutes. Each was worth the minutes.
