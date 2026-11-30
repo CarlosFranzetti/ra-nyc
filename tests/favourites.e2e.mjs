@@ -216,7 +216,12 @@ async function boot({ width = 390, height = 844, touch = true, phone = false, se
     errors.push(e.message);
     console.log("  PAGEERROR:", e.message);
   });
-  page.on("request", (r) => seen.push(r.url()));
+  // Both lists: `seen` is everything any page asked for; `page.seen` is this page's own.
+  page.seen = [];
+  page.on("request", (r) => {
+    seen.push(r.url());
+    page.seen.push(r.url());
+  });
   await page.route("**/api/**", (r) => r.fulfill({ status: 404, contentType: "application/json", body: "{}" }));
   await page.route("**/api/events*", (r) => r.fulfill({ contentType: "application/json", body: EVENTS_BODY }));
   await page.route("**/api/artist*", (r) => {
@@ -279,7 +284,7 @@ const section = (page, name) => page.locator(`[data-favourites-section="${name}"
   await sleep(300);
 
   // Nothing is fetched to make the screen: the venue file is not asked for yet.
-  check("nothing has asked for the venue file before Favourites is opened", !seen.some((u) => u.includes("/places/venues.json")));
+  check("nothing has asked for the venue file before Favourites is opened", !page.seen.some((u) => u.includes("/places/venues.json")));
 
   // The event: star in the sheet.
   await card(page, "Theo Parrish All Day").click();
@@ -453,7 +458,7 @@ const section = (page, name) => page.locator(`[data-favourites-section="${name}"
   check("with nothing starred or searched: one line says suggestions will appear", (await section(page, "tonight").textContent()).includes("Suggestions appear once something is starred."));
   check("no suggestion and no night out is made up", (await page.locator("[data-suggestion]").count()) === 0 && (await section(page, "night-out").count()) === 0);
   check("and the empty state says what favourites are for", (await page.locator("[data-favourites-empty]").count()) === 1);
-  check("and the venue file was not asked for", !seen.some((u) => u.includes("/places/venues.json")));
+  check("and the venue file was not asked for", !page.seen.some((u) => u.includes("/places/venues.json")));
   await shot(page, "phone-favourites-empty");
   await context.close();
 }
@@ -532,7 +537,7 @@ const doc = (parts) => JSON.stringify({ v: 1, events: {}, artists: {}, venues: {
   check("it says plainly that the times are RA's listed times", (await section(page, "night-out").textContent()).includes("RA's listed times"));
   const legText = await page.locator("[data-leg]").first().textContent();
   check("each leg shows an approximate distance", /about \d+(\.\d)? mi|next door|distance unknown/.test(legText), legText.trim().slice(0, 60));
-  check("the venue file was asked for once, only now", seen.filter((u) => u.includes("/places/venues.json")).length === 1);
+  check("the venue file was asked for once, only now", page.seen.filter((u) => u.includes("/places/venues.json")).length === 1);
   const rideHrefs = await page.locator("[data-leg] a").evaluateAll((els) => els.map((a) => a.href));
   check("verified venues' ride links carry coordinates", rideHrefs.some((h) => /dropoff%5Blatitude%5D=40\./.test(h)) && rideHrefs.some((h) => /destination%5Blatitude%5D=40\./.test(h)), `${rideHrefs.length} links`);
   await shot(page, "phone-favourites-night-out");
@@ -570,7 +575,7 @@ const doc = (parts) => JSON.stringify({ v: 1, events: {}, artists: {}, venues: {
   await a.page.getByRole("button", { name: "Export: copy as text" }).click();
   await sleep(400);
   let text = await a.page.evaluate(() => navigator.clipboard.readText()).catch(() => "");
-  check("Export copies the favourites as text", /"v": 1/.test(text), text.slice(0, 40));
+  check("Export copies the favourites as text", /"v": 1/.test(text), text.slice(0, 40).replace(/\s+/g, " "));
   if (!/"v": 1/.test(text)) text = await stored(a.page);
   await a.context.close();
 
