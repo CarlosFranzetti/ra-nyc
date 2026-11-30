@@ -39,7 +39,7 @@ declare global {
  * that must settle before any control call is accepted — so binding and the
  * initial play both wait on it.
  */
-export const createMixcloudPlayer: CreatePlayer = async (mount, set, events, signal) => {
+export const createMixcloudPlayer: CreatePlayer = async (mount, set, events, signal, startAt = 0) => {
   await loadScript(API);
   if (signal?.aborted) throw new DOMException("Superseded", "AbortError");
   const Mixcloud = window.Mixcloud;
@@ -80,8 +80,16 @@ export const createMixcloudPlayer: CreatePlayer = async (mount, set, events, sig
   widget.events.pause.on(() => events.onPause());
   widget.events.ended.on(() => events.onEnded());
   widget.events.error.on(() => events.onError("Mixcloud couldn't play this set."));
+  // Opening part-way in: the first tick says there is a sound to seek.
+  let pending = startAt > 0 ? startAt : 0;
   widget.events.progress.on((position, reportedDuration) => {
     if (reportedDuration > 0) duration = reportedDuration;
+    if (pending > 0) {
+      const to = pending;
+      pending = 0;
+      void widget.seek(to).catch(() => undefined);
+      return;
+    }
     events.onProgress(position, duration);
   });
 
