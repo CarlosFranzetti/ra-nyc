@@ -10,6 +10,7 @@ import {
   shiftDay,
   type RAEvent,
 } from "./_lib/ra.js";
+import { unknownParamsError } from "./_lib/params.js";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 
 export interface EventsResponse {
@@ -114,6 +115,8 @@ export default async function handler(
     // req.url is a path, not an absolute URL, so URL needs a base. The base is
     // never used — we only read searchParams off it.
     const url = new URL(req.url ?? "/", "http://localhost");
+    const unknown = unknownParamsError(url.searchParams, ["date", "area"]);
+    if (unknown) return send(res, 400, unknown);
     const date = url.searchParams.get("date");
     const areaParam = url.searchParams.get("area");
 

@@ -1,7 +1,7 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { addDays, format } from "date-fns";
-import { proxiedImageUrl } from "@/lib/images";
+import { noteDirectResizer, startingStages, type FlyerKind } from "@/lib/images";
 import { currentNight } from "@/lib/night";
 import type { EventsResponse } from "@/types/event";
 
@@ -61,31 +61,65 @@ async function fetchEvents(date: string, signal?: AbortSignal): Promise<EventsRe
     throw new Error(body?.error ?? "Failed to fetch events");
   }
 
-  return (await res.json()) as EventsResponse;
+  const data = (await res.json()) as EventsResponse;
+  handToWorker(date, data);
+  return data;
+}
+
+/**
+ * Gives the service worker a listing it did not see arrive.
+ *
+ * A first visit asks for tonight before the worker controls the page, so the
+ * worker never saved it; and since nothing is fetched on speculation any more,
+ * nothing else filled its cache either. This hands over what was just
+ * downloaded, for the price of one message and no request. A page the worker
+ * already controls has nothing to hand over: its request went through it.
+ *
+ * Production only. In development no worker is registered, and
+ * `serviceWorker.ready` would then never settle, holding every day's listing
+ * in a promise that waits for ever.
+ */
+function handToWorker(date: string, data: EventsResponse): void {
+  if (!import.meta.env.PROD) return;
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  if (navigator.serviceWorker.controller) return;
+  if ((data as { stale?: boolean }).stale) return;
+  void navigator.serviceWorker.ready
+    .then((registration) => {
+      registration.active?.postMessage({
+        type: "seed-events",
+        url: `/api/events?date=${date}`,
+        body: JSON.stringify(data),
+      });
+    })
+    .catch(() => undefined);
 }
 
 export function useEvents(date: string) {
   const queryClient = useQueryClient();
 
-  // Warm the next two days and the previous one. Most are edge-cache hits, so
-  // this is cheap, and it's what makes stepping through the strip feel instant.
+  // Nothing is fetched on speculation. A day's listing is prefetched when the
+  // listener reaches for its chip (see `usePrefetchEvents`), and once they
+  // have stepped from one day to another, the day beyond it in the direction
+  // they are travelling — someone paging forward through the week is about to
+  // want the next one, and that is something the app has *seen*, not guessed.
+  // The first open prefetches no neighbour at all.
   //
-  // Only for a day inside the live window, and only for neighbours inside it
-  // too. A night five years ago has no neighbours worth warming — and each
-  // would be a request that makes the server fetch and keep a day nobody asked
-  // for.
+  // Live days only: a night five years ago has no neighbours worth warming, and
+  // each would make the server fetch and keep a day nobody asked for.
+  const previous = useRef<string | null>(null);
   useEffect(() => {
-    if (!isLiveDay(date)) return;
-    const current = new Date(`${date}T00:00:00`);
-    for (const offset of [1, 2, -1]) {
-      const neighbour = format(addDays(current, offset), "yyyy-MM-dd");
-      if (!isLiveDay(neighbour)) continue;
-      void queryClient.prefetchQuery({
-        queryKey: ["events", neighbour],
-        queryFn: () => fetchEvents(neighbour),
-        staleTime: STALE_TIME,
-      });
-    }
+    const from = previous.current;
+    previous.current = date;
+    if (from === null || from === date || !isLiveDay(date)) return;
+    const direction = date > from ? 1 : -1;
+    const next = format(addDays(new Date(`${date}T00:00:00`), direction), "yyyy-MM-dd");
+    if (!isLiveDay(next)) return;
+    void queryClient.prefetchQuery({
+      queryKey: ["events", next],
+      queryFn: () => fetchEvents(next),
+      staleTime: STALE_TIME,
+    });
   }, [date, queryClient]);
 
   return useQuery({
@@ -101,94 +135,6 @@ export function useEvents(date: string) {
     // upstream timeout that spins for ~45s before the user is told anything.
     retry: 1,
   });
-}
-
-/**
- * How many nights ahead the opening scan covers, tonight included.
- *
- * A week, because that is the unit people plan a night out in — "what's on this
- * week" is the question, and answering it should not require tapping seven
- * chips and waiting at each one.
- */
-export const SCAN_DAYS = 7;
-
-/**
- * Refreshes the coming week once, on load.
- *
- * `useEvents` already warms the two days either side of wherever you are, which
- * makes stepping along the rail instant but only ever covers where you have
- * already been. This covers where you are going.
- *
- * The more important half is that it *refreshes*. Days are served
- * stale-while-revalidate by the service worker and the query cache is persisted
- * to localStorage, so a day you looked at last week comes back from disk,
- * through a worker that hands you its saved copy — two layers of stale, neither
- * of which had anything that showed you the fresh answer when it arrived. A
- * party announced since was simply missing, while search — which reads the
- * database — could find it. That is exactly the report this fixes, alongside
- * `announceUpdate` in the service worker.
- *
- * Which of the two React Query calls is used depends on whether the day is
- * already in the cache, and that distinction matters: `prefetchQuery` respects
- * `staleTime` and so does nothing for a day the cache believes is fresh — which
- * on a cold load restored from disk is most of them — while `refetchQueries`
- * does nothing for a day that has no query yet. Each covers what the other
- * cannot. See the note inside for why they are no longer both fired at once.
- *
- * Fired once per mount rather than on every date change — stepping through the
- * rail should not re-scan the week each time.
- */
-export function useWeekScan(): void {
-  const queryClient = useQueryClient();
-
-  useEffect(() => {
-    const today = currentNight();
-    const days = Array.from({ length: SCAN_DAYS }, (_, offset) =>
-      format(addDays(today, offset), "yyyy-MM-dd"),
-    );
-
-    /**
-     * Off the critical path, and one request per day rather than two.
-     *
-     * The first version fired fourteen requests synchronously on mount — a
-     * `refetchQueries` *and* a `prefetchQuery` for each of seven days — while
-     * the night you are actually looking at was still loading. On a phone that
-     * is the scan competing with the screen, and the screen loses: the app got
-     * visibly slower to become useful, which is the opposite of the point.
-     *
-     * Two changes. `refetchQueries` is asked for only when there is a query to
-     * refetch, and `prefetchQuery` only when there is not — they were doing the
-     * same job twice, and React Query deduped the overlap by luck rather than
-     * by design. And the whole thing waits for the browser to be idle, so the
-     * first paint and the current day's fetch have the network to themselves.
-     *
-     * `requestIdleCallback` where it exists, a timeout where it does not —
-     * Safari only shipped it recently and this has to degrade rather than not
-     * run at all.
-     */
-    const scan = () => {
-      for (const day of days) {
-        const key = ["events", day];
-        if (queryClient.getQueryData(key)) {
-          void queryClient.refetchQueries({ queryKey: key, exact: true });
-        } else {
-          void queryClient.prefetchQuery({
-            queryKey: key,
-            queryFn: () => fetchEvents(day),
-            staleTime: STALE_TIME,
-          });
-        }
-      }
-    };
-
-    const idle = window.requestIdleCallback;
-    if (typeof idle === "function") {
-      const handle = idle(scan, { timeout: 2_000 });
-      return () => window.cancelIdleCallback?.(handle);
-    }
-    const timer = setTimeout(scan, 600);
-    return () => clearTimeout(timer);
-  }, [queryClient]);
 }
 
 /**
@@ -226,11 +172,16 @@ export function useEventCacheUpdates(): void {
   }, [queryClient]);
 }
 
-/** Prefetch on hover / touchstart, before the tap actually lands. */
+/**
+ * Prefetch a day's listing when the listener reaches for its chip (pointerdown,
+ * touchstart, focus, hover), before the tap actually lands. A past day outside
+ * the live window is fetched only when it is selected.
+ */
 export function usePrefetchEvents() {
   const queryClient = useQueryClient();
 
   return (date: string) => {
+    if (!isLiveDay(date)) return;
     void queryClient.prefetchQuery({
       queryKey: ["events", date],
       queryFn: () => fetchEvents(date),
@@ -272,27 +223,37 @@ const WARM_TIMEOUT_MS = 10_000;
  * would warm the one request that was never going to succeed and leave the
  * fallback — the one the card will actually end up showing — to happen live.
  */
-function warmImage(imageUrl: string): Promise<void> {
-  if (warmedImages.has(imageUrl)) return Promise.resolve();
-  warmedImages.add(imageUrl);
+function warmImage(imageUrl: string, kind: FlyerKind = "thumb"): Promise<void> {
+  const key = `${kind}|${imageUrl}`;
+  if (warmedImages.has(key)) return Promise.resolve();
+  warmedImages.add(key);
 
+  const stages = startingStages(imageUrl, kind);
   return new Promise<void>((resolve) => {
     const timer = setTimeout(resolve, WARM_TIMEOUT_MS);
     const settle = () => {
       clearTimeout(timer);
       resolve();
     };
-    const direct = new Image();
-    direct.referrerPolicy = "no-referrer";
-    direct.onload = settle;
-    direct.onerror = () => {
-      const proxied = new Image();
-      proxied.referrerPolicy = "no-referrer";
-      proxied.onload = settle;
-      proxied.onerror = settle;
-      proxied.src = proxiedImageUrl(imageUrl);
+    const attempt = (i: number) => {
+      const stage = stages[i];
+      if (!stage) return settle();
+      const img = new Image();
+      img.referrerPolicy = "no-referrer";
+      img.onload = () => {
+        if (stage.directResizer) noteDirectResizer(true);
+        settle();
+      };
+      img.onerror = () => {
+        if (stage.directResizer) noteDirectResizer(false);
+        attempt(i + 1);
+      };
+      // srcset/sizes before src, so the browser picks once.
+      if (stage.sizes) img.sizes = stage.sizes;
+      if (stage.srcSet) img.srcset = stage.srcSet;
+      img.src = stage.src;
     };
-    direct.src = imageUrl;
+    attempt(0);
   });
 }
 
@@ -304,103 +265,107 @@ function warmImage(imageUrl: string): Promise<void> {
  */
 export function usePrefetchEventImage() {
   return useCallback((imageUrl: string | null | undefined) => {
-    if (!imageUrl) return;
-    void warmImage(imageUrl);
+    if (!imageUrl || conservativeConnection()) return;
+    // The detail sheet shows the hero size, so that is what to warm; the card's
+    // own thumbnail is already on screen by the time anyone touches it.
+    void warmImage(imageUrl, "hero");
   }, []);
 }
 
 /**
- * How many flyers are fetched at once.
- *
- * Five, and the number is not arbitrary: browsers hold about six concurrent
- * connections per host, so a batch of five leaves one free for the thing you
- * are actually waiting on — the next day's `/api/events`, a search, the audio
- * stream. Firing all of a busy Saturday's sixty flyers at once does not make
- * them arrive sooner; it makes them arrive in a queue of the browser's
- * choosing, with the API stuck behind them.
- *
- * It also bounds memory. Sixty decoded flyers at once is real memory on a
- * phone; five in flight, resolved and released before the next five start, is
- * not.
+ * How many flyers are fetched at once when warming: a couple, never a burst.
+ * The thing in front of the listener (the next day's listing, a search, the
+ * audio stream) must never queue behind a speculative batch.
  */
-export const WARM_BATCH = 5;
+export const WARM_BATCH = 2;
+
+/** How long the list must stay in view, page visible, before it counts as "using this day". */
+export const INTENT_DWELL_MS = 6_000;
+
+/** True when the connection says not to fetch anything nobody asked for. */
+export function conservativeConnection(): boolean {
+  const connection = (
+    navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
+  ).connection;
+  return Boolean(
+    connection?.saveData ||
+      connection?.effectiveType === "slow-2g" ||
+      connection?.effectiveType === "2g",
+  );
+}
 
 /**
- * Pull a whole night's flyers into cache, five at a time, in list order.
+ * Pull the rest of a night's thumbnails into cache — but only once the listener
+ * has shown they are using this day.
  *
- * The problem this solves is the one you see rather than measure: flyers
- * arriving *while you scroll*, each card filling in a beat after it appears, so
- * the list is visibly assembling itself under your thumb. `loading="lazy"` is
- * what causes it — it is the right default for not fetching sixty images nobody
- * asked for, and the wrong behaviour once a night is on screen and the only
- * question left is how fast you can get down it.
+ * Nothing is fetched on speculation. On first open a card loads its own flyer
+ * when it is within a screen of the viewport (see `EventThumb`), and that is
+ * all. This hook is what happens *next*, and it waits for evidence:
  *
- * So the cards stay lazy and the cache is filled behind them. By the time a
- * card scrolls into range its `<img>` still makes a request, but that request
- * is a cache hit and resolves without a network round trip — which is the part
- * you could see.
+ * - they scrolled past the first screen, or
+ * - the list has stayed in view, page visible, for `INTENT_DWELL_MS`.
  *
- * **In list order**, because that is the order they will be needed, and
- * **five at a time**, because the point is to be finished before you get there
- * rather than to start everything at once. A batch waits for the previous one
- * to settle.
+ * Then, a couple at a time, in list order, paused whenever the page is hidden,
+ * it fills the cache behind the cards so the list stops assembling itself under
+ * a thumb that is already moving. It does nothing on a connection that asks for
+ * data to be saved (`saveData`) or is `slow-2g`/`2g`; scrolling itself still
+ * loads whatever is about to come into view, because that card asked.
  *
- * Three things it declines to do:
- *
- * - **On a metered connection, nothing.** `saveData` means someone is paying
- *   per megabyte, and speculatively fetching sixty flyers they may never scroll
- *   to is exactly what that setting is asking us not to do. The cards still
- *   load theirs lazily, as before.
- * - **Not before the screen is ready.** Deferred to idle with a short backstop,
- *   for the reason the week scan learned: the first paint and the day's own
- *   fetch should have the network to themselves. A warm that competes with the
- *   listings makes the app slower to become useful in order to make it smoother
- *   afterwards, which is the wrong trade in the first second.
- * - **Nothing already warm.** The set is module-level and per session, so
- *   stepping back to a day you have already seen costs no requests at all.
- *
- * Cancels on a date change. Stepping along the rail should not leave three
- * nights of flyers queued ahead of the one you are looking at — the requests
- * already issued are left to finish and populate the cache, but no further
- * batch starts.
+ * Only ever the day on screen: it takes this day's URLs and cancels when they
+ * change, so stepping along the rail never leaves another night's flyers queued.
+ * A night outside the live window passes no URLs at all.
  */
 export function useWarmDayImages(imageUrls: (string | null | undefined)[]): void {
   useEffect(() => {
     const pending = imageUrls.filter(
-      // `url != null && url !== ""` rather than `Boolean(url)`: a type predicate
-      // has to narrow by a check the compiler can follow into `warmedImages.has`,
-      // which takes a string.
       (url): url is string =>
-        typeof url === "string" && url !== "" && !warmedImages.has(url),
+        typeof url === "string" && url !== "" && !warmedImages.has(`thumb|${url}`),
     );
-    if (pending.length === 0) return undefined;
-
-    const connection = (
-      navigator as Navigator & { connection?: { saveData?: boolean } }
-    ).connection;
-    if (connection?.saveData) return undefined;
+    if (pending.length === 0 || conservativeConnection()) return undefined;
 
     let cancelled = false;
+    let started = false;
+    let dwell: ReturnType<typeof setTimeout> | undefined;
+
+    const visible = () =>
+      document.visibilityState === "hidden"
+        ? new Promise<void>((resolve) => {
+            const on = () => {
+              if (document.visibilityState !== "hidden") {
+                document.removeEventListener("visibilitychange", on);
+                resolve();
+              }
+            };
+            document.addEventListener("visibilitychange", on);
+          })
+        : Promise.resolve();
 
     const run = async () => {
       for (let i = 0; i < pending.length; i += WARM_BATCH) {
-        if (cancelled) return;
-        await Promise.all(pending.slice(i, i + WARM_BATCH).map(warmImage));
+        await visible();
+        if (cancelled || conservativeConnection()) return;
+        await Promise.all(pending.slice(i, i + WARM_BATCH).map((url) => warmImage(url, "thumb")));
       }
     };
 
-    const idle = window.requestIdleCallback;
-    if (typeof idle === "function") {
-      const handle = idle(() => void run(), { timeout: 400 });
-      return () => {
-        cancelled = true;
-        window.cancelIdleCallback?.(handle);
-      };
-    }
-    const timer = setTimeout(() => void run(), 200);
+    const start = () => {
+      if (started || cancelled) return;
+      started = true;
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      void run();
+    };
+    const onScroll = (e: Event) => {
+      // Captured, so a list that is its own scroller (desktop) counts as well.
+      const y = e.target instanceof Element ? e.target.scrollTop : window.scrollY;
+      if (y > window.innerHeight * 0.75) start();
+    };
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
+    dwell = setTimeout(start, INTENT_DWELL_MS);
+
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      window.removeEventListener("scroll", onScroll, { capture: true });
+      if (dwell) clearTimeout(dwell);
     };
   }, [imageUrls]);
 }

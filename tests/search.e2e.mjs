@@ -160,7 +160,7 @@ await page.route("**/api/search*", (route) => {
     ),
   });
 });
-await page.route("**/images.ra.co/**", (route) => route.abort());
+await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
 
 await page.goto(BASE, { waitUntil: "domcontentloaded" });
 await page.waitForSelector("text=Tonight Only", { timeout: 20000 });

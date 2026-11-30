@@ -12,10 +12,12 @@
 
 import {
   cacheEvents,
+  indexStatus,
   olderCoverage,
   recentCachedEvents,
   searchCachedEvents,
   searchOlderCachedEvents,
+  type IndexStatus,
 } from "./eventCache.js";
 import { normalizeName, searchKey, withinEditDistance } from "./normalize.js";
 import { expandTerm } from "./vocab.js";
@@ -540,7 +542,31 @@ const SAMPLED_PAGES: readonly number[] = [3, 2, 1, 1];
 /** Most results anyone scrolls; also bounds the response size. */
 export const SEARCH_LIMIT = 60;
 
+/**
+ * How far back a search may look, in days. The first is the default; each later
+ * step is a deliberate "search further back" by the person. About three months
+ * apart after 120, ending at the edge of what the app keeps (`HISTORY_BEHIND_DAYS`).
+ * Fixed, so the `back` query parameter can only ever produce this many cache keys.
+ */
+export const SEARCH_BACK_STEPS: readonly number[] = [
+  30,
+  SEARCH_BEHIND_DAYS,
+  ...Array.from({ length: 18 }, (_, i) => SEARCH_BEHIND_DAYS + 90 * (i + 1)),
+  HISTORY_BEHIND_DAYS,
+];
+export const DEFAULT_SEARCH_BACK = SEARCH_BACK_STEPS[0]!;
+
+/** How far back this answer looked, and whether asking for more could find more. */
+export interface SearchRange {
+  back: number;
+  more: boolean;
+  /** The next step to ask for, or null at the edge of what is kept. */
+  next: number | null;
+}
+
 export interface SearchResults {
+  /** Absent only for callers that never asked for a range. */
+  range: SearchRange;
   upcoming: RAEvent[];
   past: RAEvent[];
   /** True when the window was exhausted, so the UI can say the list is partial. */
@@ -766,7 +792,50 @@ async function collectDays(
 }
 
 /**
+ * Live requests are made only this many days ahead once the index covers the
+ * window. Past that, and for the whole past, the index answers.
+ */
+export const SEARCH_LIVE_DAYS = 7;
+
+/** Days of the window the index may lack and still be called covered. */
+const COVERAGE_GAP_DAYS = 8;
+/** How far short of either end of the window the index may stop. */
+const COVERAGE_EDGE_DAYS = 3;
+
+/**
+ * Whether the durable index can stand in for the live fan-out.
+ *
+ * Not "every day has rows": a day RA lists nothing for never gets a row, and
+ * production sits at 160 of 166 with the backfill running daily, so a strict
+ * rule would never fire. Covered means the table exists, at most
+ * `COVERAGE_GAP_DAYS` days are missing, and the indexed range reaches within
+ * `COVERAGE_EDGE_DAYS` of both ends of the window. No database, an unreachable
+ * one, or a missing table is never covered.
+ */
+export function indexCoversWindow(
+  status: IndexStatus,
+  today: string,
+  behindDays: number = SEARCH_BEHIND_DAYS,
+  aheadDays: number = SEARCH_AHEAD_DAYS,
+): boolean {
+  if (!status.reachable || !status.tables.event_cache) return false;
+  if (!status.oldest || !status.newest) return false;
+  const window = behindDays + aheadDays + 1;
+  if (status.daysCovered < window - COVERAGE_GAP_DAYS) return false;
+  return (
+    status.oldest <= shiftDay(today, -behindDays + COVERAGE_EDGE_DAYS) &&
+    status.newest >= shiftDay(today, aheadDays - COVERAGE_EDGE_DAYS)
+  );
+}
+
+/**
  * Events matching a term, upcoming first and then past.
+ *
+ * Live requests: a cold search used to make at least 20 to RA (3 ahead + 10
+ * single days + 3+2+1+1 sampled pages, more for any day over one page). When
+ * `indexCoversWindow` says the index holds the window it makes 3, for the next
+ * `SEARCH_LIVE_DAYS` days only, and the index answers the rest. With no
+ * database, or an index that does not cover the window, it is the old 20+.
  *
  * Three sources, unioned:
  *
@@ -795,16 +864,25 @@ export async function searchRAEvents(options: {
   term: string;
   areaId?: number;
   signal?: AbortSignal;
+  /**
+   * Days of the past to search, one of `SEARCH_BACK_STEPS`. The API always
+   * passes it (default 30). Left out, the whole recent band is searched and the
+   * older one is read when the recent past is thin, as before ranges existed.
+   */
+  back?: number;
 }): Promise<SearchResults> {
   const areaId = options.areaId ?? NYC_AREA_ID;
+  const back = options.back ?? SEARCH_BEHIND_DAYS;
+  // The recent band is as far back as the live path and the in-memory scan go.
+  const recentBack = Math.min(back, SEARCH_BEHIND_DAYS);
   // One New York "today" for the whole request, and every edge of every window
   // measured from it. Reading the clock again per window would let a search that
   // straddles midnight disagree with itself about which day is which.
   const today = newYorkDay();
   const shiftDate = (days: number) => shiftDay(today, days);
-  const windowFrom = shiftDate(-SEARCH_BEHIND_DAYS);
+  const windowFrom = shiftDate(-recentBack);
   const windowTo = shiftDate(SEARCH_AHEAD_DAYS);
-  const windowDays = SEARCH_AHEAD_DAYS + SEARCH_BEHIND_DAYS + 1;
+  const windowDays = SEARCH_AHEAD_DAYS + recentBack + 1;
   // The band behind the window, up to the edge of what the app keeps. Starts the
   // day after the window ends so the two never overlap and never leave a gap.
   const olderFrom = shiftDate(-HISTORY_BEHIND_DAYS);
@@ -819,30 +897,55 @@ export async function searchRAEvents(options: {
   // last week was never fetched, which is the opposite of "when did they last
   // play". So the backward direction is split into consecutive sub-windows and
   // the nearest one is fetched first.
+  // A status check that fails is "not covered": the live path is the safe one.
+  const covered = await (async () => {
+    try {
+      return indexCoversWindow(
+        await indexStatus({
+          areaId,
+          behindDays: recentBack,
+          aheadDays: SEARCH_AHEAD_DAYS,
+          today,
+        }),
+        today,
+        recentBack,
+      );
+    } catch {
+      return false;
+    }
+  })();
+
   const [ahead, behind, cached, olderStats] = await Promise.all([
     collect(
       Array.from({ length: SEARCH_PAGES }, (_, i) => ({
         from: today,
-        to: shiftDate(SEARCH_AHEAD_DAYS),
+        to: shiftDate(covered ? SEARCH_LIVE_DAYS : SEARCH_AHEAD_DAYS),
         page: i + 1,
       })),
       areaId,
       options.signal,
     ),
-    Promise.all([
+    covered
+      ? Promise.resolve({ events: [] as RAEvent[], full: false })
+      : Promise.all([
       // One request per day for the recent past: exact, not estimated.
       collectDays(
-        Array.from({ length: PAST_DAYS_EXACT }, (_, i) => shiftDate(-(i + 1))),
+        Array.from({ length: Math.min(PAST_DAYS_EXACT, recentBack) }, (_, i) =>
+          shiftDate(-(i + 1)),
+        ),
         areaId,
         options.signal,
       ),
       collect(
+        // Ranges clipped to how far back this search was asked to look.
         PAST_SAMPLED.flatMap(([from, to], i) =>
-          Array.from({ length: SAMPLED_PAGES[i] ?? 1 }, (_, page) => ({
-            from: shiftDate(-from),
-            to: shiftDate(-to),
-            page: page + 1,
-          })),
+          to >= recentBack
+            ? []
+            : Array.from({ length: SAMPLED_PAGES[i] ?? 1 }, (_, page) => ({
+                from: shiftDate(-Math.min(from, recentBack)),
+                to: shiftDate(-to),
+                page: page + 1,
+              })),
         ),
         areaId,
         options.signal,
@@ -930,11 +1033,14 @@ export async function searchRAEvents(options: {
   // nothing preloads them: they are in the index only because somebody once
   // browsed that day. Its rows get the same matcher as every other source.
   let olderCut = false;
-  if (pastHits.length < OLDER_MIN_RECENT_HITS) {
+  // Past the recent band only when the person asked to go further back (`back`
+  // beyond it), or, for a caller that never said, when the recent past is thin.
+  const askedFurther = back > SEARCH_BEHIND_DAYS;
+  if (askedFurther || (options.back === undefined && pastHits.length < OLDER_MIN_RECENT_HITS)) {
     const older = await searchOlderCachedEvents({
       term: options.term,
       areaId,
-      from: olderFrom,
+      from: askedFurther ? shiftDate(-Math.min(back, HISTORY_BEHIND_DAYS)) : olderFrom,
       to: olderTo,
       // One more than is shown, so "there was more" can be told from "that was all".
       limit: SEARCH_LIMIT + 1,
@@ -943,13 +1049,29 @@ export async function searchRAEvents(options: {
     pastHits = dedupeById([...pastHits, ...matching(older)]);
   }
 
+  // A search that was given a range never shows a night beyond it.
+  if (options.back !== undefined) {
+    const floor = shiftDate(-back);
+    pastHits = pastHits.filter((event) => day(event) >= floor);
+  }
+
   const past = pastHits
     // Most recent first: the last time someone played is more interesting than
     // the first.
     .sort((a, b) => b.date.localeCompare(a.date))
     .slice(0, SEARCH_LIMIT);
 
+  const next = SEARCH_BACK_STEPS.find((step) => step > back) ?? null;
+  // Inside the recent band there is always more to ask for. Beyond it, only if
+  // the index holds a night older than this search reached; with no database
+  // there is nothing older to find.
+  const more =
+    next !== null &&
+    (back < SEARCH_BEHIND_DAYS ||
+      (olderStats?.oldest != null && olderStats.oldest < shiftDate(-back)));
+
   return {
+    range: { back, more, next: more ? next : null },
     upcoming,
     past,
     // Saturated live windows still mean RA had more than we took — but only

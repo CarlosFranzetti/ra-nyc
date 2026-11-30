@@ -2908,6 +2908,153 @@ with ten checks on it; `npm run test:live` is the real thing, outside
 Chromium; the owner listens in WebKit. `readthis.md` §0 asks for what the bar
 says if it happens again.
 
+### 3.x · Desktop: two panes, behind one media query
+
+The app was drawn for a phone and on a laptop it was the phone stretched: two
+columns of phone cards, a bottom sheet floating mid-screen, nothing for a mouse
+or a keyboard. Now a wide screen with a mouse gets a real layout, and nothing
+else does.
+
+**One definition of "desktop".** `(min-width: 1024px) and (pointer: fine)`, in
+`src/lib/desktopQuery.ts`, which imports nothing so `tailwind.config.ts` can
+read it. It is the `desk:` Tailwind variant / `@screen desk` in CSS *and* the
+argument to `matchMedia` in `useIsDesktop()`, so CSS and JS cannot disagree
+(a unit test pins both to the constant). The pointer half is the point: an iPad
+at 1024 or a phone on its side keeps the touch layout, as drawn.
+
+**The frame.** Header, then a list column (one column, `--desk-list-w`) and a
+detail pane, then the transport. The document does not scroll; each column does,
+and the rail + chips are one sticky band atop the list column.
+
+**The sheets are not forked.** `ui/drawer.tsx` is the switch: `<Drawer panel>`
+on desktop renders its children through a context and `DrawerContent` portals
+them into the pane element (HomePage provides it with `PaneTarget`) instead of
+vaul's overlay. Event, artist, venue and map are layers in the pane
+(`paneLevel` 1 / 2 / 2 / 0: higher covers lower, the earlier one stays mounted
+underneath so its scroll survives). The map is the floor: with nothing selected
+it is what the pane shows, and the Map chip means "put everything else away".
+Customize is deliberately *not* a panel; it was already a right-hand drawer.
+Search is the same component restyled as a card over a dimmed page.
+
+**Keyboard** (`hooks/useDesktopShortcuts.ts`): J/K/Up/Down *move focus between
+cards* rather than keeping a cursor of their own, so the focus ring is the
+cursor, Enter opens natively and a screen reader follows. Never while typing,
+never with a modifier, and nothing fires while a modal (Customize, the
+calendar, search, the flyer, the shortcuts card) is up. Space plays/pauses unless
+a control owns it; an event card does not, because Enter opens it.
+
+**The address** (`?e=<id>&d=<night>`) is desktop-only: the phone never reads or
+writes it. The effect that reads it reacts to the address *changing*, not to its
+value, because React Router commits a navigation one render after the click and
+"the address says no event" is true for exactly that frame.
+
+**The wide columns test moved.** `tests/layout.e2e.mjs` asserted two columns at
+1440 and three at 1920 with a mouse; that is the stretched grid this retires, so
+those four measures now run on a touch context, where it is unchanged.
+`tests/desktop.e2e.mjs` asserts the new layout and that under 1024, and on touch
+at any width, the phone is untouched.
+
+Not verified: real Safari on a Mac, a real trackpad. Wanted from the flyer
+component: a source of about 640px for the pane (it draws at ~19rem).
+
+---
+
+### 3.x · Round four: nothing on speculation
+
+2026-11-29 and 30. One paragraph from the owner asking for almost everything
+at once: a usability and security check, a decent cache system, DJs checked
+for location and affiliation before SoundCloud is searched and that kept,
+the player checked and made redundant, the Uber destination checked, the
+README, a desktop version, a flyer fault, favourites, promotion. Thirteen
+agents over two days; the whole conversation is
+`docs/agent-transcript-2026-11-29.md`. What follows is only what a future
+reader needs.
+
+**How it was run, and what that cost.** Seven agents were started at once on
+a round where the owner had said to economise. The owner said slow down
+within the hour; the usage limit was hit anyway. After that: two builders
+and one researcher at a time, audits before builds, each builder in its own
+worktree in files nobody else touched, and the orchestrator doing the small
+joins. That worked. The rule that came out of it is in CLAUDE.md: commit as
+soon as it typechecks. The owner also merged the working branch by hand
+twice, which is why the branch must always be fit to be live.
+
+**Slow, again, was the real fault.** The flyer complaint ("aren't loading as
+snappy", October; "a flyer image load issue", November) was fixed wrongly
+the first time, with a real service-worker bug that was not the cause. Every
+flyer was fetched from RA at full size, about 950 KB, to be drawn 80 px wide,
+and a background step fetched the whole day's: fifty megabytes on a Saturday,
+180 seconds to a first screen at 1.6 Mbps. On wifi it was fine, which is
+where it was tested. RA's own public resizer (`imgproxy.ra.co`, what ra.co
+uses) returns the same flyer in about 30 KB. `src/lib/images.ts` builds
+those URLs; the browser asks the resizer first, `/api/image?u&w` second, the
+original third, the placeholder last.
+
+**Then the owner made it a principle:** "don't do it without knowing that it
+seems the user would want or need that information." So the app no longer
+prefetches tomorrow, the day after and yesterday on every day view, no
+longer scans the week when idle, and no longer warms a day's flyers at open.
+A day is fetched when a thumb goes to its date chip; the rest of a day's
+flyers follow only after a scroll or a dwell, and never on Save-Data. Search
+covers what is coming and the last 30 days, and `back=120|210|…` reaches
+further only when asked. First open: 341 KB and 16 image requests. **Before
+adding any prefetch, ask what the listener did that says they want it.**
+
+**The DJ dossier** (`api/_lib/dossier.ts`, table `artist_dossier`, migration
+0008). Who a DJ is, worked out before SoundCloud is asked: country from RA
+(20 of 20 on real artists), a city (19, but 16 are RA's weak `area`), an
+affiliation worth showing (9). The country is the strong signal and is the
+only one that rejects an account. `ARTIST_RULES_VERSION` in
+`api/_lib/rulesVersion.ts` goes in the request URL, because the edge keeps
+an artist's answer for a week and knows nothing of `RESOLVER_EPOCH`; an
+older number is a phone running last week's bundle and is answered, not
+refused. Nothing is stored unless RA's own name for the id agrees with the
+name requested: `/api/artist` used to trust the caller's.
+
+**The rate limiter does not limit.** `api/_lib/rateLimit.ts` counts in
+memory, per serverless instance. 150 requests at an endpoint capped at 30 a
+minute: none refused. Every rule about politeness to RA and Nominatim
+rested on it. The fix is a rule in Vercel's firewall and is the owner's to
+make; what the code could do, it did: unknown query parameters are a 400 (a
+junk one was a guaranteed cache miss), a cold search makes 3 RA requests
+instead of 20 when the index covers the window, and a venue in
+`public/places/venues.json` is never geocoded.
+
+**Venues.** One venue in six with an event that week was placed 8 to 34 km
+from its door: a name search in New York finds a subway station called Eden
+and a wildlife refuge called Refuge. RA has a street address for almost all
+of them, and the old code broke it by appending ", New York, NY, USA" to an
+address that already said so. Lookup order is now RA's pin (only with five
+or more decimals; RA's are often 0,0), RA's address, then a bounded name
+search that refuses schools, churches and stations. `venues.json` is the
+store, each entry with a `source`; a `name-search` point is drawn and never
+driven to.
+
+**The player.** Cutting the network mid-set does nothing: the real widget
+resumes. Cutting it while a set is *loading* loses that load for good, and
+the watchdog then skipped a good set; the player now asks again when the
+phone is back online. A stalled set is nudged, then reloaded where it was,
+never skipped. The queue and position survive a close (`playerMemory.ts`),
+restored paused and building nothing until a tap. Rejected, with counts:
+falling back to "the same set" on Mixcloud (12 matching pairs in 796 sets),
+and warming the next set (a second iframe cannot start without a tap).
+
+**The review at landing 105** found four defects in code already live, two
+of them the orchestrator's: a second door to the ride buttons that skipped
+the verified-point rule, and a venue sheet that could wait for ever on a
+file. Fixed with a check each. The e2e suites, run several at once, fail
+one to three checks at random; run them alone.
+
+**Desktop** is a list and a pane from 1024 px with a fine pointer
+(`src/lib/desktopQuery.ts` is the one definition). The sheets are not
+forked: `ui/drawer.tsx` draws the same components into the pane or into a
+drawer.
+
+**Not built from the owner's list:** favourites, suggestions and the
+itinerary; Una's type scale and spacing (the full specification, with every
+measurement, is `docs/ux-audit-2026-11-29.md`);
+the search screen; the line under a DJ's name; the promotion plan.
+
 ## 4 · Map of the code
 
 ```

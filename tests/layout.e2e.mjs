@@ -96,13 +96,13 @@ for (let attempt = 0; ; attempt += 1) {
 const browser = await chromium.launch({ executablePath: findChromium() });
 
 /** Loads the app at a viewport with preferences pre-seeded, and measures it. */
-async function measure({ width, height, density = "default", textSize = "0", typography = "base" }) {
-  const context = await browser.newContext({ viewport: { width, height } });
+async function measure({ width, height, density = "default", textSize = "0", typography = "base", touch = false }) {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
   const page = await context.newPage();
   await page.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await page.route("**/images.ra.co/**", (route) => route.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await page.addInitScript(
     ([d, t, f]) =>
       localStorage.setItem(
@@ -181,7 +181,7 @@ async function measure({ width, height, density = "default", textSize = "0", typ
   await page.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await page.route("**/images.ra.co/**", (route) => route.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("text=Event number 0", { timeout: 20000 });
 
@@ -281,9 +281,13 @@ check("it ships a maskable icon, so Android does not crop the mark off",
 
 // ── responsive columns
 const phone = await measure({ width: 390, height: 844 });
-const laptop = await measure({ width: 1440, height: 900 });
-const desktop = await measure({ width: 1920, height: 1080 });
-const wide = await measure({ width: 2560, height: 1440 });
+// These three are the touch layout at a wide size — an iPad in landscape, say.
+// A wide window with a mouse is the two-pane desktop layout now (a single list
+// column beside a detail pane), which tests/desktop.e2e.mjs covers; what is
+// asserted here is that a wide *touch* screen keeps the stretched grid it had.
+const laptop = await measure({ width: 1440, height: 900, touch: true });
+const desktop = await measure({ width: 1920, height: 1080, touch: true });
+const wide = await measure({ width: 2560, height: 1440, touch: true });
 
 check("a phone keeps one column", phone.columns === 1, `${phone.columns}`);
 check("a laptop gets two", laptop.columns === 2, `${laptop.columns}`);
@@ -429,11 +433,10 @@ check("density still moves spacing on its own",
 check("and does not move type",
   tight.rootFontSize === airy.rootFontSize, `${tight.rootFontSize}px`);
 
-// ── the opening scan covers the coming week
+// ── opening the app does not scan the week
 //
-// The rail's own prefetch only ever warms where you have already been. This is
-// what covers where you are going — and, more to the point, what *refreshes*
-// nights whose cached copy predates whatever was announced since.
+// There used to be an opening scan of the coming seven days. It is gone: a day
+// is fetched when the listener reaches for it, not on the chance they will.
 {
   const asked = new Set();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -443,36 +446,13 @@ check("and does not move type",
     if (date) asked.add(date);
     return route.fulfill({ contentType: "application/json", body: PAYLOAD });
   });
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
-  // Long enough for an idle callback. The scan deliberately waits for the
-  // browser to go idle — with a 2s timeout as its backstop — so it is not
-  // competing with the first paint, and a 1.5s wait here raced it.
+  // Longer than the old scan's idle backstop, so its absence means something.
   await p.waitForTimeout(3500);
-
-  // From the *night*, not the calendar date.
-  //
-  // Before 3:30am the night in progress is yesterday's — see lib/night.ts, and
-  // the whole app is built on it. This check assumed today's date and so was
-  // correct only between 3:30am and midnight; run at 00:46 it demanded a day
-  // the scan was right not to fetch. A second copy of the rollover rather than
-  // an import, like the size ladder in the settings suite: a change to it has
-  // to be meant.
-  const ROLLOVER_MINUTES = 3 * 60 + 30;
-  const now = new Date();
-  const night = new Date(now);
-  if (now.getHours() * 60 + now.getMinutes() < ROLLOVER_MINUTES) {
-    night.setDate(night.getDate() - 1);
-  }
-  const wanted = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(night);
-    d.setDate(d.getDate() + i);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  });
-  const missing = wanted.filter((d) => !asked.has(d));
-  check("opening the app scans the coming week", missing.length === 0,
-    missing.length ? `never asked for ${missing.join(", ")}` : `${asked.size} days asked for`);
+  check("opening the app asks for one night, not the coming week", asked.size === 1,
+    [...asked].join(", "));
   await ctx.close();
 }
 
@@ -491,7 +471,7 @@ check("and does not move type",
     if (date) hits.set(date, (hits.get(date) ?? 0) + 1);
     return route.fulfill({ contentType: "application/json", body: PAYLOAD });
   });
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
   await p.waitForTimeout(3500); // let the opening scan finish, so its fetches do not count
@@ -573,7 +553,7 @@ check("and does not move type",
     await p.route("**/api/events*", (route) =>
       route.fulfill({ contentType: "application/json", body: PAYLOAD }),
     );
-    await p.route("**/images.ra.co/**", (route) => route.abort());
+    await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
     await p.addInitScript(
       ([d, t]) =>
         localStorage.setItem(
@@ -732,7 +712,7 @@ check("and does not move type",
   await p.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
 
@@ -773,6 +753,345 @@ check("and does not move type",
   check("nor forward past a year ahead", ahead.disabled && ahead.text.includes(monthName(365)),
     `${monthName(365)} / ${ahead.text.split("\n")[0]}`);
   await ctx.close();
+}
+
+// ---------------------------------------------------------------------------
+// Flyers: what a card asks for, and what happens when it is refused.
+//
+// Every outside host is stubbed, so none of this depends on what the sandbox's
+// network allows. A flyer is a thumbnail 80px wide: the card should ask RA's
+// resizer for a width that suits the screen's pixel density, and a refusal
+// should walk the chain (our proxy resizing, our proxy at full size) and end on
+// the venue initial, never on a broken-image icon.
+// ---------------------------------------------------------------------------
+{
+  // A flat 320px PNG: big enough that a srcset's density correction cannot round its natural width to zero.
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAUAAAAFACAIAAABC8jL9AAACsElEQVR42u3TQQkAAAwDsUqpf5X1sN8gkXBwKfBWJAADAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDAYGDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYGDAwYGDAwGBgwMCAgQEDg4EBAwMGBgMDBgYMDBgYDAwYGDAwYGAwMGBgwMBgYMDAgIEBA4OBAQMDBgYMDAYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwICBwcCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIEBA4OBAQMDBgYMDAYGDAwYGDAwGBgwMGBgMDBgYMDAgIHBwICBAQMDBgYDAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDBgYDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYWAIwMGBgwMBgYMDAgIEBA4OBAQMDBgYDAwYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwGBgwMCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIGBmwHVHAjLlv9EswAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const HASH = "218e5a71fc39a8059c53c93878f1afdc2fc1e3d1";
+  const ORIGINAL = `https://images.ra.co/${HASH}.jpg`;
+  const B64 = Buffer.from(ORIGINAL).toString("base64url");
+  const FLYER_PAYLOAD = JSON.stringify({
+    date: TODAY,
+    events: Array.from({ length: 3 }, (_, i) => ({ ...ev(i), imageUrl: ORIGINAL })),
+    count: 3,
+  });
+
+  /**
+   * `plan` says what each host does: "ok" serves the PNG, "fail" aborts (a
+   * network refusal) or 502s (our own function), and the proxy distinguishes a
+   * resized request (`w=`) from an original one.
+   */
+  async function flyerRun({ dpr = 1, plan, open = false }) {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: dpr,
+      hasTouch: true,
+      isMobile: true,
+    });
+    const p = await ctx.newPage();
+    const seen = [];
+    p.on("request", (r) => {
+      if (/imgproxy\.ra\.co|images\.ra\.co|\/api\/image/.test(r.url())) seen.push(r.url());
+    });
+    await p.route("**/api/events*", (route) =>
+      route.fulfill({ contentType: "application/json", body: FLYER_PAYLOAD }),
+    );
+    await p.route("**/imgproxy.ra.co/**", (route) =>
+      plan.resizer === "ok"
+        ? route.fulfill({ contentType: "image/png", body: PNG })
+        : route.abort(),
+    );
+    await p.route("**/images.ra.co/**", (route) =>
+      plan.original === "ok"
+        ? route.fulfill({ contentType: "image/png", body: PNG })
+        : route.abort(),
+    );
+    await p.route("**/api/image*", (route) => {
+      const resized = new URL(route.request().url()).searchParams.has("w");
+      const ok = resized ? plan.proxyResized === "ok" : plan.proxyOriginal === "ok";
+      return ok
+        ? route.fulfill({ contentType: "image/png", body: PNG })
+        : route.fulfill({ status: 502, contentType: "application/json", body: "{}" });
+    });
+    await p.goto(BASE, { waitUntil: "domcontentloaded" });
+    await p.waitForSelector("article", { timeout: 20000 });
+    await p.waitForTimeout(1200);
+    const card = await p.evaluate(() => {
+      const a = document.querySelector("article");
+      const img = a.querySelector("img");
+      return {
+        hasImg: Boolean(img),
+        currentSrc: img ? img.currentSrc : null,
+        loaded: img ? img.complete && img.naturalWidth > 0 : null,
+        initial: img ? null : a.querySelector("span.font-bold")?.textContent ?? null,
+        decoding: img?.decoding ?? null,
+        box: a.querySelector("img")?.parentElement?.getBoundingClientRect().width ?? null,
+      };
+    });
+    let sheet = null;
+    if (open) {
+      await p.locator("article").first().click();
+      await p.waitForSelector('[role="dialog"] img', { timeout: 10000 });
+      await p.waitForTimeout(800);
+      const hero = await p.evaluate(() => {
+        const img = document.querySelector('[role="dialog"] img');
+        return { currentSrc: img.currentSrc, loaded: img.complete && img.naturalWidth > 0 };
+      });
+      // Hold on the hero to open the full-screen viewer.
+      const box = await p.locator('[role="dialog"] img').first().boundingBox();
+      const mid = seen.length;
+      await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await p.mouse.down();
+      await p.waitForTimeout(600);
+      await p.mouse.up();
+      await p.waitForSelector('button[aria-label="Close flyer"]', { timeout: 5000 });
+      await p.waitForTimeout(600);
+      const viewer = await p.evaluate(() => {
+        const img = document
+          .querySelector('button[aria-label="Close flyer"]')
+          .parentElement.querySelector("img");
+        return { src: img?.getAttribute("src") ?? null, loaded: img ? img.complete && img.naturalWidth > 0 : null };
+      });
+      sheet = { hero, viewer, viewerRequests: seen.slice(mid) };
+    }
+    await ctx.close();
+    return { seen, card, sheet };
+  }
+
+  const ALL_OK = { resizer: "ok", original: "ok", proxyResized: "ok", proxyOriginal: "ok" };
+
+  // 1. At 1x and 3x a card asks the resizer for 160 and 320 — and nothing else.
+  for (const [dpr, w] of [[1, 160], [2, 160], [3, 320]]) {
+    const r = await flyerRun({ dpr, plan: ALL_OK });
+    const want = `https://imgproxy.ra.co/_/quality:66/w:${w}/${B64}.jpg`;
+    check(
+      `a card at ${dpr}x asks RA's resizer for ${w}px`,
+      r.card.hasImg && r.card.currentSrc === want && r.card.loaded,
+      r.card.currentSrc ?? "no image",
+    );
+    check(
+      `at ${dpr}x no card touches the original or our proxy`,
+      r.seen.every((u) => u.startsWith("https://imgproxy.ra.co/")),
+      `${r.seen.length} requests`,
+    );
+    if (dpr === 1) {
+      check("the card's image decodes asynchronously", r.card.decoding === "async");
+      check(
+        "the card reserves an 80px square for the flyer before it loads",
+        Math.round(r.card.box) === 80,
+        `${r.card.box}px`,
+      );
+    }
+  }
+
+  // 2. The resizer refuses: our proxy is asked for the same width.
+  {
+    const r = await flyerRun({ dpr: 1, plan: { ...ALL_OK, resizer: "fail" } });
+    const proxy = `/api/image?u=${encodeURIComponent(ORIGINAL)}&w=160`;
+    check(
+      "a refused resizer falls back to our proxy at the same width",
+      r.card.loaded && r.card.currentSrc.endsWith(proxy),
+      r.card.currentSrc ?? "no image",
+    );
+    check("and the browser never fetched the original", !r.seen.some((u) => u.startsWith(ORIGINAL)));
+  }
+
+  // 3. The proxy's resized answer fails too: the original, through our proxy.
+  {
+    const r = await flyerRun({ dpr: 1, plan: { ...ALL_OK, resizer: "fail", proxyResized: "fail" } });
+    const proxy = `/api/image?u=${encodeURIComponent(ORIGINAL)}`;
+    check(
+      "then the original through our proxy",
+      r.card.loaded && r.card.currentSrc.endsWith(proxy),
+      r.card.currentSrc ?? "no image",
+    );
+  }
+
+  // 4. Everything fails: the placeholder, not a broken-image icon.
+  {
+    const r = await flyerRun({
+      dpr: 1,
+      plan: { resizer: "fail", original: "fail", proxyResized: "fail", proxyOriginal: "fail" },
+    });
+    check(
+      "a flyer that fails every stage shows the venue initial and no <img>",
+      !r.card.hasImg && r.card.initial === "N",
+      JSON.stringify(r.card),
+    );
+    check(
+      "and it walked the whole chain: resizer, proxy resized, proxy original",
+      r.seen.some((u) => u.startsWith("https://imgproxy.ra.co/")) &&
+        r.seen.some((u) => u.includes("/api/image") && u.includes("&w=160")) &&
+        r.seen.some((u) => u.includes("/api/image") && !u.includes("&w=")),
+    );
+  }
+
+  // 5. The sheet's hero is resized to the screen; the full-screen viewer is not.
+  {
+    const r = await flyerRun({ dpr: 3, plan: ALL_OK, open: true });
+    check(
+      "the sheet's hero asks the resizer for 1080px at 3x",
+      r.sheet.hero.loaded && r.sheet.hero.currentSrc === `https://imgproxy.ra.co/_/quality:72/w:1080/${B64}.jpg`,
+      r.sheet.hero.currentSrc,
+    );
+    check(
+      "the full-screen viewer asks for the original",
+      r.sheet.viewer.src === ORIGINAL && r.sheet.viewerRequests.some((u) => u === ORIGINAL),
+      `${r.sheet.viewer.src} / ${r.sheet.viewerRequests.join(" ")}`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Nothing is fetched on speculation.
+//
+// A first open asks for tonight's listing and the flyers within a screen of the
+// viewport, and nothing else. A date chip is prefetched when the listener
+// reaches for it, and only that one. Scrolling loads what is about to come into
+// view. The rest of the night's thumbnails are warmed only after the listener
+// has dwelt on the list, and not at all on a Save-Data connection.
+// ---------------------------------------------------------------------------
+{
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAUAAAAFACAIAAABC8jL9AAACsElEQVR42u3TQQkAAAwDsUqpf5X1sN8gkXBwKfBWJAADAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDAYGDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYGDAwYGDAwGBgwMCAgQEDg4EBAwMGBgMDBgYMDBgYDAwYGDAwYGAwMGBgwMBgYMDAgIEBA4OBAQMDBgYMDAYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwICBwcCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIEBA4OBAQMDBgYMDAYGDAwYGDAwGBgwMGBgMDBgYMDAgIHBwICBAQMDBgYDAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDBgYDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYWAIwMGBgwMBgYMDAgIEBA4OBAQMDBgYDAwYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwGBgwMCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIGBmwHVHAjLlv9EswAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const MANY = JSON.stringify({
+    date: TODAY,
+    events: Array.from({ length: 40 }, (_, i) => ({
+      ...ev(i),
+      imageUrl: `https://images.ra.co/flyer${String(i).padStart(2, "0")}.jpg`,
+    })),
+    count: 40,
+  });
+
+  async function intentRun({ saveData = false, actions }) {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const p = await ctx.newPage();
+    if (saveData) {
+      await p.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", { value: { saveData: true, effectiveType: "4g" } });
+      });
+    }
+    const flyers = [];
+    const eventDates = [];
+    p.on("request", (r) => {
+      const u = r.url();
+      if (/imgproxy\.ra\.co/.test(u)) flyers.push(u);
+      if (u.includes("/api/events")) eventDates.push(new URL(u).searchParams.get("date"));
+    });
+    await p.route("**/api/events*", (route) =>
+      route.fulfill({ contentType: "application/json", body: MANY }),
+    );
+    await p.route("**/imgproxy.ra.co/**", (route) =>
+      route.fulfill({ contentType: "image/png", body: PNG }),
+    );
+    await p.route("**/images.ra.co/**", (route) => route.abort());
+    await p.goto(BASE, { waitUntil: "domcontentloaded" });
+    await p.waitForSelector("article", { timeout: 20000 });
+    await p.waitForTimeout(2500);
+    const out = await actions(p, { flyers, eventDates });
+    await ctx.close();
+    return out;
+  }
+  const distinct = (urls) => new Set(urls).size;
+
+  // 1. First open.
+  const first = await intentRun({
+    actions: async (p, { flyers, eventDates }) => ({
+      flyers: distinct(flyers),
+      eventDates: [...eventDates],
+      cards: await p.locator("article").count(),
+    }),
+  });
+  check(
+    "a first open requests one day's listing and no neighbour",
+    first.eventDates.length === 1,
+    first.eventDates.join(", "),
+  );
+  check(
+    "a first open requests only the flyers within a screen of the viewport",
+    first.flyers >= 5 && first.flyers <= 18 && first.flyers < first.cards,
+    `${first.flyers} of ${first.cards} cards`,
+  );
+
+  // 2. Reaching for a date chip prefetches that day and no other.
+  const chip = await intentRun({
+    actions: async (p, { eventDates }) => {
+      const before = eventDates.length;
+      const chips = p.locator("button[aria-pressed]");
+      const n = await chips.count();
+      let selected = 0;
+      for (let i = 0; i < n; i += 1) {
+        if ((await chips.nth(i).getAttribute("aria-pressed")) === "true") selected = i;
+      }
+      await chips.nth(selected + 1).dispatchEvent("pointerdown");
+      await p.waitForTimeout(800);
+      return { added: eventDates.slice(before), total: eventDates.length };
+    },
+  });
+  check(
+    "pressing a date chip prefetches that day and no other",
+    chip.added.length === 1 && chip.added[0] !== TODAY,
+    chip.added.join(", "),
+  );
+
+  // 3. Scrolling loads the next flyers, and what is on screen is loaded.
+  const scrolled = await intentRun({
+    actions: async (p, { flyers }) => {
+      const before = distinct(flyers);
+      await p.mouse.move(200, 400);
+      await p.mouse.wheel(0, 2400);
+      await p.waitForTimeout(1200);
+      const onScreenLoaded = await p.evaluate(() =>
+        [...document.querySelectorAll("article")]
+          .filter((a) => {
+            const r = a.getBoundingClientRect();
+            return r.top < innerHeight && r.bottom > 0;
+          })
+          .every((a) => {
+            const i = a.querySelector("img");
+            return Boolean(i && i.complete && i.naturalWidth > 0);
+          }),
+      );
+      return { before, after: distinct(flyers), onScreenLoaded };
+    },
+  });
+  check(
+    "scrolling loads the flyers that come into view",
+    scrolled.after > scrolled.before && scrolled.onScreenLoaded,
+    `${scrolled.before} -> ${scrolled.after}`,
+  );
+
+  // 4. The rest of the night is warmed only on intent — and not on Save-Data.
+  const dwell = async (saveData) =>
+    intentRun({
+      saveData,
+      actions: async (p, { flyers }) => {
+        const before = distinct(flyers);
+        await p.waitForTimeout(9000);
+        return { before, after: distinct(flyers) };
+      },
+    });
+  const control = await dwell(false);
+  check(
+    "after the list has stayed in view the rest of the night's thumbnails are warmed",
+    control.after > control.before,
+    `${control.before} -> ${control.after}`,
+  );
+  const saver = await dwell(true);
+  check(
+    "a Save-Data client warms nothing, however long it dwells",
+    saver.after === saver.before,
+    `${saver.before} -> ${saver.after}`,
+  );
 }
 
 await browser.close();

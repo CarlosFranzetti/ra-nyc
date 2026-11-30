@@ -1,14 +1,21 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import {
+  DEFAULT_SEARCH_BACK,
   NYC_AREA_ID,
   RAError,
+  SEARCH_BACK_STEPS,
   searchRAEvents,
   type RAEvent,
+  type SearchRange,
 } from "./_lib/ra.js";
+import { cacheTerm } from "./_lib/normalize.js";
+import { unknownParamsError } from "./_lib/params.js";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 
 export interface SearchResponse {
   q: string;
+  /** How far back this answer looked and whether asking further could find more. */
+  range: SearchRange;
   upcoming: RAEvent[];
   past: RAEvent[];
   /** The search window was full, so there may be more beyond it. */
@@ -75,7 +82,15 @@ export default async function handler(
     }
 
     const url = new URL(req.url ?? "/", "http://localhost");
-    const q = url.searchParams.get("q")?.trim() ?? "";
+    const unknown = unknownParamsError(url.searchParams, ["q", "back"]);
+    if (unknown) return send(res, 400, unknown);
+    // Exactly one of the fixed steps, so `back` cannot mint cache keys.
+    const backParam = url.searchParams.get("back");
+    const back = backParam === null ? DEFAULT_SEARCH_BACK : Number(backParam);
+    if (!SEARCH_BACK_STEPS.some((step) => String(step) === (backParam ?? String(back)))) {
+      return send(res, 400, { error: "Query param `back` is not an accepted range" });
+    }
+    const q = cacheTerm(url.searchParams.get("q") ?? "");
 
     if (q.length < MIN_TERM) {
       return send(res, 400, {
@@ -90,10 +105,11 @@ export default async function handler(
     const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
     try {
-      const { upcoming, past, truncated, coverage, older } = await searchRAEvents({
+      const { upcoming, past, truncated, coverage, older, range } = await searchRAEvents({
         term: q,
         areaId: NYC_AREA_ID,
         signal: controller.signal,
+        back,
       });
 
       // Long edge cache: the listings behind a search barely move within an
@@ -102,7 +118,7 @@ export default async function handler(
       return send(
         res,
         200,
-        { q, upcoming, past, truncated, coverage, older } satisfies SearchResponse,
+        { q, range, upcoming, past, truncated, coverage, older } satisfies SearchResponse,
         "public, max-age=120, s-maxage=900, stale-while-revalidate=86400",
       );
     } finally {

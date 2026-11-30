@@ -26,6 +26,65 @@ on `/api/artist` (touches the bearer check, so it gets its own reviewed
 change); `load()` on the Mixcloud and Archive adapters; fuzzy-4 matching;
 relevance tiers; non-Latin names; a Skip affordance for an unplayable set.
 
+### Next: the interface wave — P1
+
+Everything the owner asked for on 29 November that is not built yet. It is
+all interface work and waited for the desktop layout to land, because every
+item touches components the desktop work reshaped. The specification is
+`docs/ux-audit-2026-11-29.md`; the rulings on it are in
+`docs/agent-transcript-2026-11-29.md`, Part three.
+
+1. **Never show stale data under a new date.** Offline, picking another day
+   leaves the header saying "25 events" over the previous day's list.
+2. **Favourites, on the phone only.** A star on events (in the event sheet;
+   the card shows the state), DJs, sets and venues. The calendar icon
+   becomes Favourites and tapping the centred date opens the calendar. A
+   favourite set carries "Open in SoundCloud". Versioned storage, so a later
+   sync can adopt it. No swipe actions, no tab bar.
+3. **Suggestions and a night out.** From favourites and recent searches,
+   on the device: tonight's events with a favourite DJ or venue first, then
+   an itinerary (start somewhere early and near, end where the favourite
+   plays late) using the verified venue coordinates.
+4. **The type scale and the 4 px grid.** Six sizes, none under 11 px, as
+   tokens, with the one-line fallback kept in reserve; 44 pt hit areas; one
+   motion curve. The owner reverted a type ladder once: show before and
+   after of the list before it ships.
+5. **Search.** Keep results on screen while the next load; one clear
+   button; label near-matches; DJs and venues as results you can open; and
+   "Search further back", which the server already supports
+   (`useSearch(query, back)`, `data.range.more`, `data.range.next`).
+6. **The line under a DJ's name.** `/api/artist` already returns
+   `dossier.line` ("Lisbon · Basic Moves, Kiosk Radio").
+7. **Customize.** Merge the two type controls; make "keep this theme" easy
+   to find. Refused: a font slider, a colour picker, per-screen themes.
+8. **Say it is unofficial, in the app.** One line in Customize and on first
+   open; a share image for the home page.
+
+### After that
+
+- **The promotion plan — owner's choice of volume.** Notes so far are in
+  `docs/promotion-notes-2026-11-29.md`. No subreddit is named in them
+  because their rules could not be read from a session; that has to be done
+  by someone with a browser before anything is posted.
+- **Make the security policy enforce — P2.** It is report-only. Enforce
+  once a week of real use shows no reports, Mixcloud included.
+- **A real rate limit — owner.** Vercel's firewall; see `readthis.md` §0.
+- **Venue clustering at city zoom, and the last unplaced venues — P2.**
+- **WebKit in the suites — P2.** Still everything is tested in Chromium.
+
+### Shipped in the round of 29 and 30 November
+
+The DJ dossier and the name check before anything is stored; the player's
+recovery when the network returns, stall handling and resume-where-you-were;
+venues placed from RA's own address and ride links that refuse a guessed
+point; flyers at the size they are drawn and nothing fetched on speculation
+(a first open is 341 KB where it was tens of megabytes); search that asks RA
+for a week instead of a season and reaches back only when asked; junk
+parameters refused, security headers, a constant-time bearer check; the
+desktop layout; the README. Dropped as not worth building, with the numbers
+in the transcript: a Mixcloud fallback for a failed SoundCloud set, warming
+the next set, a venue table in the database, a playability filter.
+
 ### Decided by the owner, 2026-11-29 — later, not now
 
 - **Favourites that follow you between devices — P2.** Favourites (venues,

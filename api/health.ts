@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { historyStatus, indexStatus } from "./_lib/eventCache.js";
 import { soundcloudMode } from "./_lib/artistLinks.js";
+import { unknownParamsError } from "./_lib/params.js";
 import { dossierStoreStatus, type DossierStoreStatus } from "./_lib/dossier.js";
 import {
   HISTORY_BEHIND_DAYS,
@@ -73,6 +74,17 @@ export default async function handler(
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.setHeader("Allow", "GET, HEAD");
       return send(res, 405, { error: "Method not allowed" });
+    }
+
+    const unknown = unknownParamsError(
+      new URL(req.url ?? "/", "http://localhost").searchParams,
+      [],
+    );
+    if (unknown) {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      return void res.end(JSON.stringify(unknown));
     }
 
     const configured = Boolean(process.env.DATABASE_URL);

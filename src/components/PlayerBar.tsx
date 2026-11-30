@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { usePlayer } from "@/context/PlayerContext";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { hostOf, outbound } from "@/lib/analytics";
 import { formatClock } from "@/lib/formatClock";
 import { shouldOfferTickets } from "@/lib/tickets";
@@ -45,6 +46,7 @@ const controlClass =
  */
 export function PlayerBar() {
   const player = usePlayer();
+  const desktop = useIsDesktop();
   const {
     current,
     artistName,
@@ -276,7 +278,11 @@ export function PlayerBar() {
       {hasPlaylist && listOpen && (
         <div
           ref={panelRef}
-          className="shell max-h-[38vh] overflow-y-auto overscroll-contain border-b border-border/50 px-2 py-1.5"
+          // On desktop the list is a card floated above the bar's right end
+          // rather than a band across the whole page. `absolute` takes it out
+          // of the bar's own box, so `--player-h` stays the height of the
+          // controls and the page does not shrink when it opens.
+          className="shell max-h-[38vh] overflow-y-auto overscroll-contain border-b border-border/50 px-2 py-1.5 desk:absolute desk:bottom-full desk:right-5 desk:mb-3 desk:max-h-[min(30rem,60vh)] desk:w-[28rem] desk:rounded-xl desk:border desk:border-border desk:bg-card desk:p-2 desk:shadow-2xl"
         >
           <ul
             ref={listRef}
@@ -404,7 +410,7 @@ export function PlayerBar() {
       {/* No vertical padding: the play button sets the row's height on its own,
           and padding on top of it was making the bar *taller* than the two rows
           it replaced — which is the opposite of the point. */}
-      <div className="shell pointer-events-none relative z-20 flex items-center gap-1 px-2 [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
+      <div className="shell pointer-events-none relative z-20 flex items-center gap-1 px-2 desk:gap-2 desk:px-[20px] [&_a]:pointer-events-auto [&_button]:pointer-events-auto">
         <button
           onClick={previous}
           disabled={!hasPrevious}
@@ -460,6 +466,17 @@ export function PlayerBar() {
             {subtitle}
           </p>
         </div>
+
+        {/* Desktop: the clock is always on screen, because there is room for
+            it. On the phone it appears only under a dragging thumb. */}
+        {desktop && length > 0 && (
+          <span
+            data-player-clock=""
+            className="flex-shrink-0 px-1 text-sm tabular-nums text-muted-foreground"
+          >
+            {formatClock(shown)} / {formatClock(length)}
+          </span>
+        )}
 
         {/* Earned, not shown.
             It appears only once someone has actually listened to a party

@@ -536,6 +536,12 @@ describe("searchRAEvents", () => {
   // NYC generates ~100 listing rows a day. Paging one wide backward range hands
   // back its oldest listings, so "when did they last play" answered with June.
   it("reaches the last few days in a city with a hundred listings a day", async () => {
+    // Pinned to the middle of a New York afternoon. Run against the real clock
+    // this failed now and then, at hours when "today" is not the same day
+    // everywhere the code and the test each look; a test that depends on what
+    // time it is fails at the least convenient one.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-10-29T18:00:00Z"));
     const busy = [];
     for (let d = -60; d <= 0; d += 1) {
       for (let i = 0; i < 100; i += 1) {

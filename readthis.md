@@ -4,89 +4,101 @@ Everything outstanding that needs a human.
 
 ---
 
-## 0 · Open now — 2026-11-22
+## 0 · Open now — 2026-11-30
 
-- **SoundCloud streaming: one real fault fixed, and one thing only your phone
-  can tell me.** You wrote that there are issues streaming SoundCloud mixes.
-  What I found and fixed: on a slow connection the player gave up on a set
-  after twenty seconds and said "Can't play this one · skipping…", then did
-  the same to the next. Nothing was wrong with those sets. It now waits,
-  says "Slow connection · still loading…" after eight seconds, and only
-  passes a set over after forty-five. I also played 150 real sets from this
-  week's DJs through the real widget and every one streams, so it is not the
-  sets. What I could not do is run it on an iPhone: the tests use Chromium,
-  and Safari's rules for starting audio are stricter. **If it still goes
-  wrong after this deploy, tell me what the bar says when it does** — one of
-  these is enough: it sits silent at 0:00 with a play button; it says
-  "skipping"; it says "Slow connection"; it stops in the middle of a mix; it
-  plays the wrong set. Each points somewhere different.
-- **Four things to try on the iPhone, from the player rebuild.** (1) With the
-  phone locked, let one set end: does the next start by itself? (2) Tap a set
-  on a weak signal: you should see "Slow connection · still loading…", not
-  "skipping". (3) Tap an Internet Archive set: it may need a second tap on
-  play, and should say so rather than skip. (4) Drag the scrubber to the far
-  right: it should stop three seconds short of the end, not jump to the next
-  set.
-- **"Need the open maps api" — understood, and fixed.** CARTO stopped serving
-  map tiles without a key, and answered every request with a blank square
-  reading "API KEY REQUIRED". That is what the venue sheet has been showing.
-  Both maps now use OpenStreetMap's own tiles. Nothing for you to do. If the
-  app ever gets real traffic, OpenStreetMap's tile policy asks heavy users to
-  use a paid provider; that would be a keyed provider behind a function of
-  our own, and only `src/lib/tiles.ts` and one line in `MapCanvas.tsx` change.
-- **The map is real but two lists are thin.** 370 venues are placed and 45
-  record shops, five boroughs. Not placed: Silence Please (88 events), Nexo
-  (51), Viva Toro, Delirium, Open Air Club, Brooklyn Pacha, Out Of Ordinary,
-  Red Eye NY, The Apollo Theater, and anything listed as TBA. **SILO is in the
-  wrong place** (it landed on "Nike Silo" in Queens). The shops came from one
-  OpenStreetMap query and about one in seven is a music shop of another kind.
-  If you send addresses for the missing venues, or a list of shops you would
-  expect to see, they go into `public/places/*.json` by hand in minutes.
-- **Instagram.** Three story frames, a feed post and a link-in-bio page at
-  `ra-nyc.vercel.app/links` are made. Text inside a story image cannot be
-  tapped, so the story needs Instagram's own link sticker pointed at
-  `https://ra-nyc.vercel.app`. I read "the game" in your message as the app.
-- **A yes or no on one design proposal.** The designer proposed colouring an
-  event card's start time by how soon it is (on now, tonight, later). It is
-  not built. Say yes and it is a small change.
-- **Cosmo (NY) still shows the Florida Cosmo, and will until one row goes.**
-  Checked in production right after the repair deployed: `/api/artist` for
-  RA **103962** answers from the database with the `auto` row written before
-  the fix (SoundCloud `cosmobandz`, Mixcloud `djcosmo_sns`, a "Southwest
-  Florida-based DJ" bio). The new rule gives `auto` rows ninety days, so the
-  wrong match is served until then unless the row is removed. I do not run a
-  `DELETE` against production without your word. If you want it gone now,
-  this is the whole of it (column name checked against
-  `api/_lib/artistLinks.ts`):
+In the order that matters. The first two are switches only you can flip.
 
-  ```sql
-  delete from artist_links where ra_artist_id = '103962';
-  ```
+### Two things to do
 
-  The next view re-resolves him, and the contradiction rule drops the
-  Florida account. Cosmo **4421** is the other half of that pair.
-- **The Gianna row needs nothing.** The bug hunt's S1 agent wrote a
-  `link_source='none'` row for RA artist **173682** (Gianna (US)). A `none`
-  row older than 24 hours is now treated as a miss and re-resolved on the
-  next view, so it heals itself.
-- **After the repair deploy, read the runtime logs once.** Each cold artist
-  resolve now asks RA six questions in parallel and logs each failure as
-  `[ra] artist query <selection> <message>`. A selection that logs "Cannot
-  query field" on every call is a dead guess and can be deleted from
-  `api/_lib/artistLinks.ts` to save an RA request per resolve. One of the
-  two biography shapes will always fail; keep the other. If `country` works
-  but `iso2` stays null, `urlCode` is not an ISO code and `isoCode` is the
-  next field to try. Also watch for RA 429s for a few days: degraded answers
-  are no longer cached, so origin traffic rises until the misses fill in.
-- **One look at a phone's Network tab, for the flyers.** Open the app with
-  devtools attached (Safari → Develop → your iPhone, or Chrome on Android)
-  and watch a flyer load. If the `images.ra.co` request comes back 403 and
-  the flyer then loads from `/api/image`, every flyer is paying a failed
-  round trip first, and the proxy should become the first attempt. If the
-  direct request succeeds, nothing to do. Nobody has been able to see this
-  from a session; the sandbox cannot reach RA's CDN. The real slowness, the
-  service worker throwing every flyer away the moment it served it, is fixed
-  regardless.
+1. **A rate limit in Vercel's firewall.** The app's own limiter does not work
+   in production: 150 requests to an endpoint capped at 30 a minute, none
+   refused, because every serverless instance keeps its own count. Nothing in
+   our code can fix that. vercel.com → ra-nyc → Firewall → add a rule: request
+   path starts with `/api/`, rate limit 180 requests per 60 seconds per IP,
+   deny with 429. A first visit is about 20 requests now, so 180 leaves room
+   for fast browsing. Until this exists, our politeness to RA and to the
+   geocoder rests on the edge cache alone.
+2. **Create one table.** `migrations/0008_artist_dossier.sql`, pasted into
+   Neon's SQL editor. It lets the app remember who a DJ is (where they are
+   based, their labels and parties) for six months. Without it everything
+   works, but each DJ is worked out again on every fresh lookup; `/api/health`
+   says `artist_dossier: false` until it is run. It only adds an empty table
+   and is safe to run twice.
+
+### Things only your iPhone can tell us
+
+Everything here was tested in Chromium. Each of these is one tap or one look.
+
+- **Flyers on mobile data.** Turn wifi off and open the app. The first screen
+  of flyers should appear in a few seconds. Then put the phone in airplane
+  mode and reopen: flyers you have already seen should still show. (They now
+  rely on Safari's own cache when offline; nobody has watched that work.)
+- **Resume.** Close the app in the middle of a set and reopen it. The bar
+  should show the same set, paused, at the same position, and one tap on play
+  should start it there. If it takes two taps, or starts from zero, say so.
+- **Down the stairs.** Tap a set and switch airplane mode on for ten seconds,
+  then off. It should start by itself. Before, it was skipped.
+- **Lock screen.** With a set playing and the phone locked: do play, pause,
+  next and previous work? Does the next set start by itself when one ends?
+- **Uber and Lyft.** Open a venue, tap each. Is the destination the venue's
+  door? For a venue we could not verify, Uber should open with the venue's
+  name typed in rather than a pin. Uber's current documentation shows a newer
+  link format than the one we use; if Uber opens with no destination at all,
+  that is why, and it is a small change.
+- **The desktop layout**, on a Mac in Safari with a trackpad: does scrolling
+  each side feel right, and is the type a comfortable size?
+
+### Decisions waiting for you
+
+- **A licence.** The repository has none, so legally nobody may reuse the
+  code. MIT is the usual choice for a project like this; say which and it is
+  one file.
+- **How loud to be.** RA's terms forbid scrapers "not authorised in writing"
+  and reserve the name and mark. This app is an unofficial client of their
+  listings and uses "RA" in its name. Being seen is what changes the odds of
+  an objection. The promotion plan will come as three volumes (quiet, medium,
+  loud) with what each risks; the choice is yours, and so is whether to keep
+  the name.
+- **The record shops.** The map lists 31, each checked against a 2026 guide or
+  its own site. Two that are probably real were dropped because their sites
+  would not load (Westsider, Earwax). You know these shops; send corrections
+  and they go into `public/places/shops.json` by hand.
+- **Viva Toro** could not be placed (no RA id found). An address fixes it.
+- **A light appearance** was left out of this round as a project of its own.
+  Say if you want one.
+- **The card start time coloured by how soon it is** (proposed 18 November)
+  is still waiting for a yes or no.
+
+### Worth knowing
+
+- **You merged twice by hand this round** (#92, #93). That is fine, and it
+  means whatever is on the working branch can go live at any moment, so the
+  branch is kept in a state fit to be live. The second merge was the 105th
+  landing, which is a review landing; the review ran afterwards and found
+  four real defects in what had just gone out. They are fixed in the next
+  deploy.
+- **The security policy is in report-only mode.** After the next deploy, open
+  the app in a desktop browser with the console open and use it for a minute.
+  Lines beginning "[Report Only] Refused to…" are things the policy would
+  have blocked. Send them and the policy gets corrected before it is made to
+  enforce. None appeared in testing; Mixcloud could not be played in the
+  sandbox, so that is the one to try.
+- **An old Supabase project is still alive** (`sjskkjsluxivtovzkajb`). Its
+  public keys were once committed. It had no tables and it is not in the
+  Supabase account connected to these sessions, so it is under another login,
+  possibly Lovable's. Delete or pause it when you find it.
+- **Not built yet, from your list of 29 November:** favourites, suggestions
+  and the night-out itinerary; the Apple-like type scale and spacing; the
+  search screen improvements and the "Search further back" button (the server
+  side is done); the line under a DJ's name (the server sends it); the
+  promotion plan. All interface work, next.
+
+### Older, still open
+
+- **Cosmo (NY) healed itself.** The Florida account is gone: checked on
+  production on 30 November, RA 103962 now resolves to the New York Cosmo
+  with his own bio and nineteen sets. The new rules retired the old row and
+  refuse an account from the wrong place. Nothing to delete.
 - **Does RA serve NYC listings five years back?** Two years back, yes: a
   session fetched 2024-10-26 from production after the deploy and got 111
   events. Five years is still unchecked. Open
@@ -104,8 +116,6 @@ Everything outstanding that needs a human.
   see it, connect the right project; if not, leave it.
 - **Vercel Web Analytics is still off.** vercel.com → ra-nyc → Analytics →
   Enable. Every `track()` call is deployed and inert until then.
-- **Usage.** The nine-agent hunt hit the session limit. The repair phase ran
-  on one Opus resume and two Sonnet repairers, and finished.
 
 ---
 

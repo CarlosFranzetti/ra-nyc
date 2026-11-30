@@ -7,6 +7,7 @@ import {
 import { isDbEnabled } from "./_lib/db.js";
 import type { DossierSummary } from "./_lib/dossier.js";
 import { ARTIST_RULES_VERSION, checkRulesVersion } from "./_lib/rulesVersion.js";
+import { unknownParamsError } from "./_lib/params.js";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 
 export interface ArtistResponse extends ArtistLinks {
@@ -71,6 +72,8 @@ export default async function handler(
     }
 
     const url = new URL(req.url ?? "/", "http://localhost");
+    const unknown = unknownParamsError(url.searchParams, ["id", "name", "v"]);
+    if (unknown) return send(res, 400, unknown);
     const id = url.searchParams.get("id")?.trim();
     const name = url.searchParams.get("name")?.trim();
 

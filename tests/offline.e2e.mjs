@@ -154,7 +154,7 @@ const payload = (stale, day = TODAY, title = stale ? "Saved Night" : "Live Night
         // `EventThumb`'s "direct" attempt fails the same way a hotlink-blocked
         // load would in production, and falls back to `/api/image?u=...` —
         // which this server serves for real, same-origin, and which the
-        // worker's `ra-img-v1` cache can actually intercept and store.
+        // worker's `ra-img-v2` cache can actually intercept and store.
         imageUrl: FLYER_URL,
         venue: { name: "Nowadays", area: "New York" },
         artists: [],
@@ -172,6 +172,8 @@ const payload = (stale, day = TODAY, title = stale ? "Saved Night" : "Live Night
  */
 let apiHits = 0;
 let imageHits = 0;
+/** While set, a page navigation is answered with a 500 error page. */
+let navigationFails = false;
 /** Requests that reached the network, by `date=`. */
 const hitsByDate = new Map();
 const server = createServer((req, res) => {
@@ -192,10 +194,27 @@ const server = createServer((req, res) => {
     return;
   }
 
+  if (url.pathname === "/api/image" && url.searchParams.has("refused")) {
+    res.writeHead(403, { "Content-Type": "image/png" });
+    res.end(PIXEL_PNG);
+    return;
+  }
+  if (url.pathname === "/api/image" && url.searchParams.has("notimage")) {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end("<html>blocked</html>");
+    return;
+  }
+
   if (url.pathname === "/api/image") {
     imageHits += 1;
     res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
     res.end(PIXEL_PNG);
+    return;
+  }
+
+  if (navigationFails && (req.headers.accept ?? "").includes("text/html")) {
+    res.writeHead(500, { "Content-Type": "text/html" });
+    res.end("<html><body>Server exploded</body></html>");
     return;
   }
 
@@ -222,7 +241,20 @@ await new Promise((resolve) => server.listen(PORT, "127.0.0.1", resolve));
 
 const browser = await chromium.launch({ executablePath: findChromium() });
 const context = await browser.newContext({ serviceWorkers: "allow" });
+// Refused here, on purpose and at once. This suite used to lean on RA's image
+// hosts being "unreachable from this sandbox", and they are, but how they fail
+// is the network's choice: sometimes immediately, sometimes after a
+// twenty-second hang, which made the flyer's fallback arrive after the checks
+// that wait for it. A suite must not depend on what the network allows.
+await context.route(/^https:\/\/(images|imgproxy)\.ra\.co\//, (route) => route.abort());
 const page = await context.newPage();
+// A returning visitor's `ra-img-v1` — full-size flyers, the slow path — is
+// there before the new worker activates; activation must delete it.
+await page.addInitScript(() => {
+  if (sessionStorage.getItem("seeded-old-img")) return;
+  sessionStorage.setItem("seeded-old-img", "1");
+  caches.open("ra-img-v1").then((c) => c.put("https://images.ra.co/old.jpg", new Response("old")));
+});
 
 // ── first visit: everything from the network, worker installs behind it
 await page.goto(BASE, { waitUntil: "load" });
@@ -237,10 +269,39 @@ check("a service worker takes control", registered === true);
 
 // Give the worker a moment to populate its caches from the requests it saw.
 await page.waitForTimeout(1500);
+
+// Before any reload: the first visit's request for tonight left before the
+// worker controlled the page, so the worker never saw it. The page hands over
+// what it downloaded. This night used to be saved only because the app fetched
+// the days either side on speculation, and those went through the worker.
+const seeded = await page
+  .waitForFunction(
+    async (day) => {
+      const name = (await caches.keys()).find((n) => n.startsWith("ra-data"));
+      if (!name) return false;
+      return Boolean(await (await caches.open(name)).match(`/api/events?date=${day}`));
+    },
+    TODAY,
+    { timeout: 10000 },
+  )
+  .then(() => true)
+  .catch(() => false);
+check("the first visit's listing is saved for offline without being asked for twice",
+  seeded && (hitsByDate.get(TODAY) ?? 0) === 1, `saved=${seeded}, ${hitsByDate.get(TODAY) ?? 0} request(s) for tonight`);
+
 await page.reload({ waitUntil: "load" });
 await page.waitForSelector("text=Live Night", { timeout: 20000 });
 
+// The image cache is made when the first flyer comes back through the proxy,
+// which is after the direct attempt and the resizer have both failed here. It
+// used to exist by now only because the whole day's flyers were warmed at
+// open; wait for the event, not for a guess at how long it takes.
+await page
+  .waitForFunction(async () => (await caches.keys()).some((n) => n.startsWith("ra-img-v2")), null, { timeout: 20000 })
+  .catch(() => {});
 const cacheNames = await page.evaluate(() => caches.keys());
+check("the old full-size flyer cache (ra-img-v1) is deleted on activate, the new one is there",
+  !cacheNames.includes("ra-img-v1") && cacheNames.includes("ra-img-v2"), cacheNames.join(", "));
 check("it keeps separate caches for shell, assets, data and images",
   cacheNames.some((n) => n.startsWith("ra-shell")) &&
     cacheNames.some((n) => n.startsWith("ra-assets")) &&
@@ -257,14 +318,15 @@ const cachedDay = await page.evaluate(async () => {
 check("the day's listings were saved", cachedDay > 0, `${cachedDay} entries`);
 
 // The flyer's "direct" load (images.ra.co) is unreachable from this sandbox,
-// so `EventThumb` should have fallen back to `/api/image?u=...` — same-origin,
+// (and so is the resizer, imgproxy.ra.co), so `EventThumb` should have fallen
+// back to `/api/image?u=...&w=160` — same-origin,
 // and the one path a flyer request can actually take through the worker here.
 const proxiedFlyer = await page.evaluate(async (flyerUrl) => {
   const names = await caches.keys();
   const img = names.find((n) => n.startsWith("ra-img"));
   if (!img) return false;
   const cache = await caches.open(img);
-  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}`;
+  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}&w=160`;
   return Boolean(await cache.match(url));
 }, FLYER_URL);
 check("the flyer's proxied fallback landed in the image cache", proxiedFlyer);
@@ -288,7 +350,7 @@ for (let i = 0; i < 3; i += 1) {
     const img = names.find((n) => n.startsWith("ra-img"));
     if (!img) return false;
     const cache = await caches.open(img);
-    const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}`;
+    const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}&w=160`;
     return Boolean(await cache.match(url));
   }, FLYER_URL);
   stayed = stayed && present;
@@ -335,6 +397,23 @@ check("and the saved copy was updated too", cachedNow);
 // is unchanged by the block above.
 announcedSince = false;
 
+// ── a failed navigation is not kept as the app shell
+navigationFails = true;
+const failedNav = await context.newPage();
+const failedResponse = await failedNav.goto(`${BASE}/?broken-navigation=1`, { waitUntil: "load" });
+await failedNav.waitForTimeout(500);
+await failedNav.close();
+navigationFails = false;
+const shellText = await page.evaluate(async () => {
+  const names = await caches.keys();
+  const shell = names.find((n) => n.startsWith("ra-shell"));
+  const hit = shell ? await (await caches.open(shell)).match("/index.html") : null;
+  return hit ? await hit.text() : null;
+});
+check("a 500 on a navigation is handed to the page but not saved as the app shell",
+  failedResponse?.status() === 500 && shellText !== null && !shellText.includes("Server exploded"),
+  `status ${failedResponse?.status()}, saved shell ${shellText === null ? "missing" : shellText.includes("Server exploded") ? "is the error page" : "intact"}`);
+
 // ── the actual test: no network at all
 await context.setOffline(true);
 const offlinePage = await context.newPage();
@@ -352,11 +431,11 @@ check("the app loads and shows listings with no network at all", rendered);
 const shellVisible = await offlinePage.locator(".logo-mark").count();
 check("the shell renders offline, not a browser error page", shellVisible > 0);
 
-// The cache-first point of `ra-img-v1`: with the network cut entirely, the
+// The cache-first point of `ra-img-v2`: with the network cut entirely, the
 // same proxied request still resolves from the worker's cache rather than
 // failing — this is what "feels instant" cashes out to.
 const imageOffline = await offlinePage.evaluate(async (flyerUrl) => {
-  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}`;
+  const url = `${location.origin}/api/image?u=${encodeURIComponent(flyerUrl)}&w=160`;
   const response = await caches.match(url);
   return Boolean(response);
 }, FLYER_URL);
@@ -453,7 +532,7 @@ check("and its neighbours are not prefetched", neighbours.length === 0, neighbou
 // more real request land through the worker's own `handleImage`, and confirm
 // the cap held and eviction favoured the oldest-*touched* entry, not just
 // whatever showed up first.
-const IMG_CACHE_CAP = 300; // keep in sync with MAX_IMG_ENTRIES in public/sw.js
+const IMG_CACHE_CAP = 600; // keep in sync with MAX_IMG_ENTRIES in public/sw.js
 const eviction = await page.evaluate(async ({ cap, flyerUrl }) => {
   const names = await caches.keys();
   const imgCacheName = names.find((n) => n.startsWith("ra-img"));
@@ -465,7 +544,7 @@ const eviction = await page.evaluate(async ({ cap, flyerUrl }) => {
   }
   // A fresh URL the worker hasn't seen — forces a real cache-miss fetch
   // through `handleImage`, which is what actually triggers `trim`.
-  await fetch(`/api/image?u=${encodeURIComponent(flyerUrl)}&flush=1`);
+  await fetch(`/api/image?u=${encodeURIComponent(flyerUrl)}&w=320&flush=1`);
 
   // The trim after a cache-miss `put` is fire-and-forget; give it a beat.
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -485,6 +564,51 @@ check(
     eviction.newestPresent,
   JSON.stringify(eviction),
 );
+
+const full = await page.evaluate(async ({ flyerUrl }) => {
+  const cache = await caches.open("ra-full-v1");
+  for (let i = 0; i < 30; i++) {
+    await cache.put(`https://images.ra.co/full-dummy-${i}.jpg`, new Response("x"));
+  }
+  await fetch(`/api/image?u=${encodeURIComponent(flyerUrl)}`);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const keys = await cache.keys();
+  const resized = await (await caches.open("ra-img-v2")).keys();
+  return {
+    count: keys.length,
+    newestPresent: keys.some((k) => k.url.endsWith(encodeURIComponent(flyerUrl))),
+    leakedIntoResized: resized.some((k) => k.url.endsWith(encodeURIComponent(flyerUrl))),
+  };
+}, { flyerUrl: FLYER_URL });
+check(
+  "full-size originals are kept in their own cache, capped at 20, and not in the resized one",
+  full.count === 20 && full.newestPresent && !full.leakedIntoResized,
+  JSON.stringify(full),
+);
+
+// The worker stores only what it can check: a refusal and an HTML body that a
+// proxy answered with are handed to the page and not kept, and RA's own hosts
+// (opaque to the worker) are never stored.
+const refusals = await page.evaluate(async ({ flyerUrl }) => {
+  const q = encodeURIComponent(flyerUrl);
+  const a = await fetch(`/api/image?u=${q}&w=160&refused=1`);
+  const b = await fetch(`/api/image?u=${q}&w=160&notimage=1`);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const kept = [];
+  for (const name of await caches.keys()) {
+    if (!name.startsWith("ra-img") && !name.startsWith("ra-full")) continue;
+    for (const k of await (await caches.open(name)).keys()) kept.push(k.url);
+  }
+  return {
+    statuses: [a.status, b.status],
+    refusedKept: kept.some((u) => u.includes("refused=1")),
+    htmlKept: kept.some((u) => u.includes("notimage=1")),
+    ra: kept.some((u) => /imgproxy\.ra\.co|\/\/images\.ra\.co\/(?!dummy|full-dummy)/.test(u)),
+  };
+}, { flyerUrl: FLYER_URL });
+check("a 403 and a non-image answer from the proxy are not stored, nor any RA-host response",
+  refusals.statuses[0] === 403 && !refusals.refusedKept && !refusals.htmlKept && !refusals.ra,
+  JSON.stringify(refusals));
 
 await browser.close();
 server.close();
