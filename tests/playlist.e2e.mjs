@@ -1710,6 +1710,63 @@ async function panel(page) {
   await sleep(1500);
   check("after Close, reopening starts with no bar", !(await bar(page)).present);
   await context.close();
+
+  {
+    // A restored set whose first build fails must still resume where it was.
+    // The place was taken before the build and never put back, so every retry
+    // started from zero and the top was then saved over the place it had been.
+    const { context, page } = await boot({
+      init: [MS],
+      events: [mkEvent("1", "Night One", [1])],
+      artists: { 1: { sets: [sc("First", "one"), sc("Second", "two")] } },
+      // The first script request (the first visit) works; the second (the tap
+      // after reopening) is blocked; the retry after it works.
+      scApi: (r, n) => (n === 2 ? r.abort() : undefined),
+    });
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await until(page, playingNow);
+    await until(page, (b) => Number(b.value) >= 7, 15000);
+    await sleep(1500);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector(SEEK, { timeout: 10000 });
+    await sleep(800);
+    const restored = Number((await bar(page)).value);
+    await page.evaluate(() => { window.__seekLog = []; });
+    await page.locator('button[aria-label="Play"]').first().click();
+    const p = await until(page, playingNow, 15000);
+    await sleep(800);
+    const after = Number((await bar(page)).value);
+    check("a restored set plays after its first build fails", playingNow(p), `${p.playBtn} spinner=${p.spinner}, ${page.apiHits.script} script requests`);
+    check("...from where it was, not from the top", restored >= 6 && after >= restored - 1, `restored at ${restored}, playing at ${after}`);
+    await context.close();
+  }
+  {
+    // The lock screen's Previous on a restored FIRST set: there is nothing
+    // before it, and waking the set there left Play with nothing to play.
+    const { context, page } = await boot({
+      init: [MS],
+      events: [mkEvent("1", "Night One", [1])],
+      artists: { 1: { sets: [sc("First", "one"), sc("Second", "two")] } },
+    });
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await until(page, playingNow);
+    await sleep(1500);
+    // No saved position, so Previous does not take the "from the top" path.
+    await page.evaluate(() => localStorage.removeItem("ra-nyc:player:position"));
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.evaluate(() => localStorage.removeItem("ra-nyc:player:position"));
+    await page.waitForSelector(SEEK, { timeout: 10000 });
+    await sleep(800);
+    const had = await page.evaluate(() => typeof window.__msh.previoustrack === "function");
+    await page.evaluate(() => window.__msh.previoustrack && window.__msh.previoustrack());
+    await sleep(600);
+    await page.locator('button[aria-label="Play"]').first().click();
+    const p = await until(page, playingNow, 8000);
+    check("lock-screen Previous on a restored first set does not kill Play", had && playingNow(p), `handler=${had} ${p.playBtn} spinner=${p.spinner}`);
+    await context.close();
+  }
 }
 
 await browser.close();

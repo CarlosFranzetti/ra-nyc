@@ -901,6 +901,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         // URL, which is what the bar used to print.
         void cause;
         buildFailedRef.current = true;
+        // The place to resume from was taken above, before this build began.
+        // Without putting it back, every retry — the timed one, the one when
+        // the network returns, the listener's own tap — built from zero, and a
+        // set restored at 1:40:00 played from the top and then saved the top
+        // over the place it had been.
+        if (startAt > 0 && resumeAtRef.current === null) resumeAtRef.current = startAt;
         // Not skipped: a provider script that would not load says nothing about
         // this set, and the next one would fail the same way. So it is asked for
         // again, a little later each time, with the bar still loading — a blocked
@@ -1354,6 +1360,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       clearEnd();
       return;
     }
+    // A restored first set has nothing before it. PREV is a no-op at index 0,
+    // so waking the set here built nothing and left Play with nothing to play;
+    // only the lock screen could reach this, since the bar's own button is
+    // disabled on the first set.
+    if (dormantRef.current && stateRef.current.index === 0) return;
     dormantRef.current = false;
     resumeAtRef.current = null;
     dispatch({ type: "PREV" });
