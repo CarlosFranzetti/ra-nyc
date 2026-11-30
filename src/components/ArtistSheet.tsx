@@ -29,6 +29,13 @@ interface ArtistSheetProps {
   onOpenChange: (open: boolean) => void;
   /** What is underneath, for the words on the way back. Defaults to the event. */
   from?: "event" | "favourites";
+  /**
+   * Start the DJ's first set on opening. On by default: opening a DJ from a
+   * lineup is a request to hear them. Off from the Favourites list, where the
+   * tap is "show me this DJ", and sound nobody asked for is the rudest thing
+   * an app can do at a bar.
+   */
+  autoplay?: boolean;
 }
 
 /** How many sets the list shows before it needs asking. */
@@ -56,7 +63,7 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
  * with the sheet, which is exactly what stopped playback on dismiss.
  * The only outbound links are the explicit "Elsewhere" rows at the bottom.
  */
-export function ArtistSheet({ artist, open, onOpenChange, from = "event" }: ArtistSheetProps) {
+export function ArtistSheet({ artist, open, onOpenChange, from = "event", autoplay = true }: ArtistSheetProps) {
   const { data, isLoading, error } = useArtist(artist?.id, artist?.name ?? "");
   const favourites = useFavourites();
   const back = from === "favourites" ? "favourites" : "event";
@@ -99,6 +106,7 @@ export function ArtistSheet({ artist, open, onOpenChange, from = "event" }: Arti
       startedFor.current = null;
       return;
     }
+    if (!autoplay) return;
     const id = artist?.id;
     const resolved = data?.sets;
     if (!id || startedFor.current === id || !resolved?.length) return;
@@ -120,7 +128,7 @@ export function ArtistSheet({ artist, open, onOpenChange, from = "event" }: Arti
     // fresh array on every render, so depending on it re-runs this effect
     // constantly. React Query hands back a stable reference until the data
     // actually changes.
-  }, [open, artist?.id, artist?.name, data?.sets, playSets, playNext]);
+  }, [open, autoplay, artist?.id, artist?.name, data?.sets, playSets, playNext]);
   // The list is a short read by default; the *queue* is always the full
   // catalogue, so `next` keeps going past whatever is on screen.
   const shownSets = allSetsShown ? sets : sets.slice(0, COLLAPSED_SETS);

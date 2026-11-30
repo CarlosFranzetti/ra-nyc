@@ -41,7 +41,7 @@ interface PlacesFile {
  */
 const PLACES_TIMEOUT_MS = 4_000;
 
-async function fetchPlaces(): Promise<PlacesFile> {
+export async function fetchPlaces(): Promise<PlacesFile> {
   // AbortSignal.timeout is missing on older iPhones; this is the same thing.
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), PLACES_TIMEOUT_MS);

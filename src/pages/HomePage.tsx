@@ -11,6 +11,7 @@ import { EventCard } from "@/components/EventCard";
 import { ArtistSheet } from "@/components/ArtistSheet";
 import { EventDetailsSheet } from "@/components/EventDetailsSheet";
 import { EventSkeleton } from "@/components/EventSkeleton";
+import { FavouritesSheet } from "@/components/FavouritesSheet";
 import { FilterChips } from "@/components/FilterChips";
 import { Header } from "@/components/Header";
 // Drawer chrome only; Leaflet itself loads a level further down, on first open.
@@ -72,6 +73,11 @@ export default function HomePage() {
   const [mapEverOpened, setMapEverOpened] = useState(false);
   const [mapFocus, setMapFocus] = useState<MapFocus | null>(null);
   const [filters, setFilters] = useState<FilterKey[]>([]);
+  // Favourites: its own sheet, and the way an artist or venue opened from it is
+  // told apart from one opened from an event (where the event is underneath).
+  const [favsOpen, setFavsOpen] = useState(false);
+  const [artistFromFavs, setArtistFromFavs] = useState(false);
+  const [venueFromFavs, setVenueFromFavs] = useState<{ id: string | null } | null>(null);
 
   // Desktop: the detail pane is a column of the page and the sheets draw into
   // it. `paneEl` is that column; the sheets find it through `PaneTarget`.
@@ -90,6 +96,7 @@ export default function HomePage() {
       setSheetOpen(false);
       setArtistOpen(false);
       setVenueOpen(false);
+      setFavsOpen(false);
       if (params.has("e")) setParams((p) => clearEventParams(p));
       return;
     }
@@ -157,6 +164,9 @@ export default function HomePage() {
     (event: Event) => {
       setSelectedEvent(event);
       setSheetOpen(true);
+      // One layer at the event's level at a time: opened from Favourites, the
+      // event replaces the list rather than stacking with it.
+      setFavsOpen(false);
       if (desktop) {
         // A new event replaces whatever was stacked over the last one, or the
         // artist you were reading would sit on top of the event you just chose.
@@ -327,6 +337,7 @@ export default function HomePage() {
     onEscape: () => {
       if (venueOpen) setVenueOpen(false);
       else if (artistOpen) setArtistOpen(false);
+      else if (favsOpen) setFavsOpen(false);
       else if (sheetOpen) closeEvent();
       else return false;
       return true;
@@ -360,6 +371,8 @@ export default function HomePage() {
           onDateChange={setSelectedDate}
           onToday={goToTonight}
           onSearchClick={() => setSearchOpen(true)}
+          onFavourites={() => setFavsOpen((open) => !open)}
+          favouritesOpen={favsOpen}
           // The count the caption alternates to. Filtered, because it answers
           // "how many am I looking at" rather than "how many exist".
           eventCount={visibleEvents.length}
@@ -482,10 +495,35 @@ export default function HomePage() {
           onOpenChange={(next) => (next ? setSheetOpen(true) : closeEvent())}
           onSelectArtist={(artist) => {
             setSelectedArtist(artist);
+            setArtistFromFavs(false);
             setArtistOpen(true);
           }}
           onSelectVenue={(venue) => {
             setSelectedVenue(venue);
+            setVenueFromFavs(null);
+            setVenueOpen(true);
+          }}
+        />
+
+        <FavouritesSheet
+          open={favsOpen}
+          onOpenChange={setFavsOpen}
+          events={allEvents}
+          selectedDate={selectedDate}
+          onOpenEvent={(event, day) => {
+            // A saved event may belong to another night; the listing follows it,
+            // as it does for a search result.
+            if (day && day !== dateString) setSelectedDate(new Date(`${day}T12:00:00`));
+            handleEventSelect(event);
+          }}
+          onOpenArtist={(artist) => {
+            setSelectedArtist(artist);
+            setArtistFromFavs(true);
+            setArtistOpen(true);
+          }}
+          onOpenVenue={(venue) => {
+            setSelectedVenue(venue.name);
+            setVenueFromFavs({ id: venue.id });
             setVenueOpen(true);
           }}
         />
@@ -510,8 +548,8 @@ export default function HomePage() {
           // this sheet is only ever opened from the venue line of the event
           // that is already selected, so the two cannot disagree. Null for
           // anything that came from the saved index, which has no venue ids.
-          venueId={selectedEvent?.venue.id ?? null}
-          ticketsUrl={selectedEvent?.url ?? null}
+          venueId={venueFromFavs ? venueFromFavs.id : (selectedEvent?.venue.id ?? null)}
+          ticketsUrl={venueFromFavs ? null : (selectedEvent?.url ?? null)}
           open={venueOpen}
           onOpenChange={setVenueOpen}
           onSeeOnMap={(v) => { setVenueOpen(false); openMap(v); }}
@@ -523,6 +561,8 @@ export default function HomePage() {
           artist={selectedArtist}
           open={artistOpen}
           onOpenChange={setArtistOpen}
+          from={artistFromFavs ? "favourites" : "event"}
+          autoplay={!artistFromFavs}
         />
 
         {/* Picking a result jumps the listings to that night and opens it,
