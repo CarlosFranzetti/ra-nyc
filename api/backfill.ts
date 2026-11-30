@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { cacheEvents, missingDays, staleDays } from "./_lib/eventCache.js";
+import { unknownParamsError } from "./_lib/params.js";
 import {
   fetchRAEvents,
   NYC_AREA_ID,
@@ -145,6 +146,8 @@ export default async function handler(
     }
 
     const url = new URL(req.url ?? "/", "http://localhost");
+    const unknown = unknownParamsError(url.searchParams, ["days"]);
+    if (unknown) return send(res, 400, unknown);
     const requested = Number(url.searchParams.get("days") ?? DEFAULT_DAYS);
     const days =
       Number.isFinite(requested) && requested > 0
