@@ -289,6 +289,84 @@ const scenarios = {
     await context.close();
   },
 
+  /**
+   * A swap asked for with no network is lost by the real widget for good (no
+   * callback, no error, not picked up when the network returns). The player must
+   * ask again on `online` instead of waiting out the fuse and skipping a good set.
+   */
+  async offlineSwap() {
+    const { page, context } = await open();
+    await startArtist(page, { min: 4 });
+    await moving(page);
+    const first = (await bar(page)).title;
+    await context.setOffline(true);
+    await tap(page, "Next");
+    await page.waitForTimeout(15000);
+    await context.setOffline(false);
+    const t = Date.now();
+    let b = null;
+    for (let i = 0; i < 50 && !b; i += 1) {
+      await page.waitForTimeout(500);
+      const s = await bar(page);
+      if (s && s.title !== first && s.pos > 0 && s.playing) b = s;
+    }
+    const final = await bar(page);
+    check("a set swapped in offline plays soon after the network returns", b, b ? `${((Date.now() - t) / 1000).toFixed(1)}s, ${brief(b)}` : brief(final));
+    check("and was not skipped", final && final.notice !== "skipped" && /2 of/.test(final.sub), `${final?.sub} notice ${final?.notice}`);
+    await context.close();
+  },
+
+  /** Mid-set outage longer than the buffer: the widget carries on by itself, and the bar says so while it waits. */
+  async offlineMidSet() {
+    const { page, context } = await open();
+    await startArtist(page);
+    await moving(page);
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => {
+      const s = document.querySelector('input[aria-label="Seek"]');
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      s.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      set.call(s, String(Math.floor(Number(s.max) * 0.4)));
+      s.dispatchEvent(new Event("input", { bubbles: true }));
+      s.dispatchEvent(new Event("change", { bubbles: true }));
+      s.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    });
+    await page.waitForTimeout(300);
+    const title = (await bar(page)).title;
+    await context.setOffline(true);
+    let said = false;
+    for (let i = 0; i < 50; i += 1) {
+      await page.waitForTimeout(1000);
+      if ((await bar(page))?.notice === "waiting") said = true;
+    }
+    await context.setOffline(false);
+    const frozen = await bar(page);
+    const b = await moving(page, 25);
+    const final = await bar(page);
+    check("the bar says it is waiting while the stream is stalled", said, `notice ${frozen?.notice}`);
+    check("it carries on by itself, same set, no skip", b && final.title === title && final.notice === null, brief(final));
+    await context.close();
+  },
+
+  /** Closed and reopened: the bar is back on the set, paused, and Play opens where it was left. */
+  async resume() {
+    const { page, context } = await open();
+    await startArtist(page);
+    await moving(page);
+    await page.waitForTimeout(7000);
+    const before = await bar(page);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector("div.fixed.player-live", { timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    const back = await bar(page);
+    check("reopened, the same set is on the bar, paused", back && back.title === before.title && !back.playing, brief(back));
+    check("at roughly where it was", back && Math.abs(back.pos - before.pos) <= 8, `${before?.pos} -> ${back?.pos}`);
+    await tap(page, "Play");
+    const b = await moving(page, 30);
+    check("Play opens the set there and it makes sound", b && b.title === before.title && b.pos >= before.pos - 8, `${brief(b)} (left at ${before.pos})`);
+    await context.close();
+  },
+
   /** A hundred seconds of just listening. */
   async steady() {
     const { page, context } = await open();

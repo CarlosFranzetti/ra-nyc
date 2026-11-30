@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Clock, List, LocateFixed, Map as MapIcon, MapPin, Navigation, Store } from "lucide-react";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { LyftMark, UberMark } from "@/components/RideMarks";
-import { lyftLink, uberLink } from "@/lib/rideLinks";
+import { rideLinks } from "@/lib/rideLinks";
 import { outbound } from "@/lib/analytics";
 import { cn } from "@/lib/utils";
 import type { Event } from "@/types/event";
@@ -12,7 +12,8 @@ import type { MapPlace } from "@/components/MapCanvas";
 // Leaflet and its CSS arrive only when the sheet is opened.
 const MapCanvas = lazy(() => import("@/components/MapCanvas"));
 
-interface VenueItem { id: string | null; name: string; lat: number; lng: number; address: string | null }
+/** `source` says how the point was found; a "name-search" one is a pin, never a ride destination. */
+interface VenueItem { id: string | null; name: string; lat: number; lng: number; address: string | null; source?: string }
 interface ShopItem { osm: string; name: string; lat: number; lng: number; address: string | null; hours: string | null; website?: string | null }
 interface PlaceFile<T> { source: string; licence: string; fetched: string; items: T[] }
 
@@ -61,6 +62,8 @@ function clock(iso: string): string {
 interface Row {
   id: string; kind: Kind; name: string; lat: number; lng: number; address: string | null;
   hours?: string | null; events: Event[];
+  /** False for a point found by name alone: drawn, but never a ride destination. */
+  precise: boolean;
 }
 
 export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Props) {
@@ -109,9 +112,9 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
         try {
           const q = new URLSearchParams({ name: v.name });
           if (v.id) q.set("id", v.id);
-          const r = (await (await fetch(`/api/venue?${q}`, { signal: ctl.signal })).json()) as { lat: number | null; lon: number | null; address: string | null };
+          const r = (await (await fetch(`/api/venue?${q}`, { signal: ctl.signal })).json()) as { lat: number | null; lon: number | null; address: string | null; confidence?: string | null };
           if (r.lat != null && r.lon != null && r.lat >= NYC.minLat && r.lat <= NYC.maxLat && r.lon >= NYC.minLng && r.lon <= NYC.maxLng) {
-            setPlaced((cur) => ({ ...cur, [`${v.id ?? ""}|${norm(v.name)}`]: { id: v.id, name: v.name, lat: r.lat!, lng: r.lon!, address: r.address } }));
+            setPlaced((cur) => ({ ...cur, [`${v.id ?? ""}|${norm(v.name)}`]: { id: v.id, name: v.name, lat: r.lat!, lng: r.lon!, address: r.address, source: r.confidence === "name" ? "name-search" : undefined } }));
           }
         } catch { if (ctl.signal.aborted) return; }
       }
@@ -123,17 +126,17 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
     const seen = new Set<string>();
-    const add = (id: string | null, name: string, v: VenueItem | { lat: number; lng: number; address: string | null }) => {
+    const add = (id: string | null, name: string, v: VenueItem | { lat: number; lng: number; address: string | null; source?: string }) => {
       const t = [...tonightVenues.values()].find((x) => (id && x.id === id) || norm(x.name) === norm(name));
       const key = `v:${id ?? norm(name)}`;
       if (seen.has(key)) return;
       seen.add(key);
-      out.push({ id: key, kind: t ? "tonight" : "venue", name, lat: v.lat, lng: v.lng, address: v.address, events: t?.events ?? [] });
+      out.push({ id: key, kind: t ? "tonight" : "venue", name, lat: v.lat, lng: v.lng, address: v.address, events: t?.events ?? [], precise: v.source !== "name-search" });
     };
     for (const v of fileVenues ?? []) add(v.id, v.name, v);
     for (const t of tonightVenues.values()) { const v = locate_(t.id, t.name); if (v) add(t.id, t.name, v); }
     if (focus) add(focus.id, focus.name, focus);
-    for (const s of shopsQ.data?.items ?? []) out.push({ id: `s:${s.osm}`, kind: "shop", name: s.name, lat: s.lat, lng: s.lng, address: s.address, hours: s.hours, events: [] });
+    for (const s of shopsQ.data?.items ?? []) out.push({ id: `s:${s.osm}`, kind: "shop", name: s.name, lat: s.lat, lng: s.lng, address: s.address, hours: s.hours, events: [], precise: true });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileVenues, shopsQ.data, tonightVenues, placed, focus]);
@@ -256,7 +259,7 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
                   ) : <p className="mt-1 text-xs text-muted-foreground">Nothing listed on the selected night.</p>}
                 </>
               )}
-              <Links name={selected.name} lat={selected.lat} lon={selected.lng} address={selected.address} from={selected.kind === "shop" ? "map-shop" : "map-venue"} />
+              <Links name={selected.name} lat={selected.lat} lon={selected.lng} address={selected.address} precise={selected.precise} from={selected.kind === "shop" ? "map-shop" : "map-venue"} />
             </div>
           )}
         </div>
@@ -265,13 +268,18 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
   );
 }
 
-function Links({ name, lat, lon, address, from }: { name: string; lat: number; lon: number; address: string | null; from: string }) {
-  const dest = { name, lat, lon, address };
+/**
+ * A car is only sent to a point that was checked against an address or RA's own
+ * pin. A place found by its name alone is good enough to draw and not good
+ * enough to be driven to: for those the ride apps open with the name instead.
+ */
+function Links({ name, lat, lon, address, precise, from }: { name: string; lat: number; lon: number; address: string | null; precise: boolean; from: string }) {
+  const rides = rideLinks({ name, lat, lon, address }, precise ? "address" : "name");
   const cls = "press flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg border border-border/50 bg-background text-[0.6875rem] font-medium";
   return (
     <div className="mt-2 flex gap-2">
-      <a className={cls} target="_blank" rel="noopener noreferrer" href={uberLink(dest)} aria-label={`Uber to ${name}`} onClick={() => outbound("uber", { venue: name, from })}><UberMark className="h-3.5 w-auto" /></a>
-      <a className={cls} target="_blank" rel="noopener noreferrer" href={lyftLink(dest)} aria-label={`Lyft to ${name}`} onClick={() => outbound("lyft", { venue: name, from })}><LyftMark className="h-3.5 w-auto" /></a>
+      <a className={cls} target="_blank" rel="noopener noreferrer" href={rides.uber} aria-label={`Uber to ${name}`} onClick={() => outbound("uber", { venue: name, from })}><UberMark className="h-3.5 w-auto" /></a>
+      <a className={cls} target="_blank" rel="noopener noreferrer" href={rides.lyft} aria-label={`Lyft to ${name}`} onClick={() => outbound("lyft", { venue: name, from })}><LyftMark className="h-3.5 w-auto" /></a>
       <a className={cls} target="_blank" rel="noopener noreferrer" href={`https://maps.apple.com/?q=${encodeURIComponent(name)}&ll=${lat},${lon}`} onClick={() => outbound("maps", { venue: name, from })}><Navigation className="h-3.5 w-3.5 text-primary" />Maps</a>
     </div>
   );
