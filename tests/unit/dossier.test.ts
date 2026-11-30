@@ -385,6 +385,24 @@ describe("a DJ with no biography at all: the dossier comes only from the index",
     expect(contextFromDossier(d).origin?.countries ?? []).toEqual([]);
   });
 
+  it("never prints the listings site as an affiliation, and does not say a name twice", () => {
+    const d = build("9", { name: "Someone", contentUrl: "/dj/s", biography: { content: "x" } });
+    // What production showed on 30 November: "Chicago · Liminal Radio, Resident
+    // Advisor" and "oomfRAVE, Mood Ring, oomfRAVE presents".
+    d.affiliations = [
+      { name: "oomfRAVE", kind: "party", source: "index", confidence: "medium", count: 3 },
+      { name: "Resident Advisor", kind: "radio", source: "sets", confidence: "medium" },
+      { name: "Mood Ring", kind: "venue", source: "index", confidence: "medium", count: 2 },
+      { name: "oomfRAVE presents", kind: "party", source: "index", confidence: "medium", count: 2 },
+    ] as typeof d.affiliations;
+    const names = summarizeDossier(d).affiliations.map((a) => a.name);
+    expect(names).not.toContain("Resident Advisor");
+    expect(names).toContain("oomfRAVE");
+    expect(names).not.toContain("oomfRAVE presents");
+    // It is still evidence for matching: nothing was removed from the dossier.
+    expect(d.affiliations.some((a) => a.name === "Resident Advisor")).toBe(true);
+  });
+
   it("keeps bios' bare names out of the summary", () => {
     const d = build("9", { name: "Someone", contentUrl: "/dj/s", biography: { content: "Plays with Wata Igarashi and Terrence Dixon. Resident at Public Records." } });
     const names = summarizeDossier(d).affiliations.map((a) => a.name);
