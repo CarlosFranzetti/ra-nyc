@@ -433,11 +433,10 @@ check("density still moves spacing on its own",
 check("and does not move type",
   tight.rootFontSize === airy.rootFontSize, `${tight.rootFontSize}px`);
 
-// ── the opening scan covers the coming week
+// ── opening the app does not scan the week
 //
-// The rail's own prefetch only ever warms where you have already been. This is
-// what covers where you are going — and, more to the point, what *refreshes*
-// nights whose cached copy predates whatever was announced since.
+// There used to be an opening scan of the coming seven days. It is gone: a day
+// is fetched when the listener reaches for it, not on the chance they will.
 {
   const asked = new Set();
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -450,33 +449,10 @@ check("and does not move type",
   await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
-  // Long enough for an idle callback. The scan deliberately waits for the
-  // browser to go idle — with a 2s timeout as its backstop — so it is not
-  // competing with the first paint, and a 1.5s wait here raced it.
+  // Longer than the old scan's idle backstop, so its absence means something.
   await p.waitForTimeout(3500);
-
-  // From the *night*, not the calendar date.
-  //
-  // Before 3:30am the night in progress is yesterday's — see lib/night.ts, and
-  // the whole app is built on it. This check assumed today's date and so was
-  // correct only between 3:30am and midnight; run at 00:46 it demanded a day
-  // the scan was right not to fetch. A second copy of the rollover rather than
-  // an import, like the size ladder in the settings suite: a change to it has
-  // to be meant.
-  const ROLLOVER_MINUTES = 3 * 60 + 30;
-  const now = new Date();
-  const night = new Date(now);
-  if (now.getHours() * 60 + now.getMinutes() < ROLLOVER_MINUTES) {
-    night.setDate(night.getDate() - 1);
-  }
-  const wanted = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(night);
-    d.setDate(d.getDate() + i);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  });
-  const missing = wanted.filter((d) => !asked.has(d));
-  check("opening the app scans the coming week", missing.length === 0,
-    missing.length ? `never asked for ${missing.join(", ")}` : `${asked.size} days asked for`);
+  check("opening the app asks for one night, not the coming week", asked.size === 1,
+    [...asked].join(", "));
   await ctx.close();
 }
 
@@ -967,6 +943,155 @@ check("and does not move type",
       `${r.sheet.viewer.src} / ${r.sheet.viewerRequests.join(" ")}`,
     );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Nothing is fetched on speculation.
+//
+// A first open asks for tonight's listing and the flyers within a screen of the
+// viewport, and nothing else. A date chip is prefetched when the listener
+// reaches for it, and only that one. Scrolling loads what is about to come into
+// view. The rest of the night's thumbnails are warmed only after the listener
+// has dwelt on the list, and not at all on a Save-Data connection.
+// ---------------------------------------------------------------------------
+{
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAUAAAAFACAIAAABC8jL9AAACsElEQVR42u3TQQkAAAwDsUqpf5X1sN8gkXBwKfBWJAADAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDAYGDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYGDAwYGDAwGBgwMCAgQEDg4EBAwMGBgMDBgYMDBgYDAwYGDAwYGAwMGBgwMBgYMDAgIEBA4OBAQMDBgYMDAYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwICBwcCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIEBA4OBAQMDBgYMDAYGDAwYGDAwGBgwMGBgMDBgYMDAgIHBwICBAQMDBgYDAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDBgYDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYWAIwMGBgwMBgYMDAgIEBA4OBAQMDBgYDAwYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwGBgwMCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIGBmwHVHAjLlv9EswAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const MANY = JSON.stringify({
+    date: TODAY,
+    events: Array.from({ length: 40 }, (_, i) => ({
+      ...ev(i),
+      imageUrl: `https://images.ra.co/flyer${String(i).padStart(2, "0")}.jpg`,
+    })),
+    count: 40,
+  });
+
+  async function intentRun({ saveData = false, actions }) {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const p = await ctx.newPage();
+    if (saveData) {
+      await p.addInitScript(() => {
+        Object.defineProperty(navigator, "connection", { value: { saveData: true, effectiveType: "4g" } });
+      });
+    }
+    const flyers = [];
+    const eventDates = [];
+    p.on("request", (r) => {
+      const u = r.url();
+      if (/imgproxy\.ra\.co/.test(u)) flyers.push(u);
+      if (u.includes("/api/events")) eventDates.push(new URL(u).searchParams.get("date"));
+    });
+    await p.route("**/api/events*", (route) =>
+      route.fulfill({ contentType: "application/json", body: MANY }),
+    );
+    await p.route("**/imgproxy.ra.co/**", (route) =>
+      route.fulfill({ contentType: "image/png", body: PNG }),
+    );
+    await p.route("**/images.ra.co/**", (route) => route.abort());
+    await p.goto(BASE, { waitUntil: "domcontentloaded" });
+    await p.waitForSelector("article", { timeout: 20000 });
+    await p.waitForTimeout(2500);
+    const out = await actions(p, { flyers, eventDates });
+    await ctx.close();
+    return out;
+  }
+  const distinct = (urls) => new Set(urls).size;
+
+  // 1. First open.
+  const first = await intentRun({
+    actions: async (p, { flyers, eventDates }) => ({
+      flyers: distinct(flyers),
+      eventDates: [...eventDates],
+      cards: await p.locator("article").count(),
+    }),
+  });
+  check(
+    "a first open requests one day's listing and no neighbour",
+    first.eventDates.length === 1,
+    first.eventDates.join(", "),
+  );
+  check(
+    "a first open requests only the flyers within a screen of the viewport",
+    first.flyers >= 5 && first.flyers <= 18 && first.flyers < first.cards,
+    `${first.flyers} of ${first.cards} cards`,
+  );
+
+  // 2. Reaching for a date chip prefetches that day and no other.
+  const chip = await intentRun({
+    actions: async (p, { eventDates }) => {
+      const before = eventDates.length;
+      const chips = p.locator("button[aria-pressed]");
+      const n = await chips.count();
+      let selected = 0;
+      for (let i = 0; i < n; i += 1) {
+        if ((await chips.nth(i).getAttribute("aria-pressed")) === "true") selected = i;
+      }
+      await chips.nth(selected + 1).dispatchEvent("pointerdown");
+      await p.waitForTimeout(800);
+      return { added: eventDates.slice(before), total: eventDates.length };
+    },
+  });
+  check(
+    "pressing a date chip prefetches that day and no other",
+    chip.added.length === 1 && chip.added[0] !== TODAY,
+    chip.added.join(", "),
+  );
+
+  // 3. Scrolling loads the next flyers, and what is on screen is loaded.
+  const scrolled = await intentRun({
+    actions: async (p, { flyers }) => {
+      const before = distinct(flyers);
+      await p.mouse.move(200, 400);
+      await p.mouse.wheel(0, 2400);
+      await p.waitForTimeout(1200);
+      const onScreenLoaded = await p.evaluate(() =>
+        [...document.querySelectorAll("article")]
+          .filter((a) => {
+            const r = a.getBoundingClientRect();
+            return r.top < innerHeight && r.bottom > 0;
+          })
+          .every((a) => {
+            const i = a.querySelector("img");
+            return Boolean(i && i.complete && i.naturalWidth > 0);
+          }),
+      );
+      return { before, after: distinct(flyers), onScreenLoaded };
+    },
+  });
+  check(
+    "scrolling loads the flyers that come into view",
+    scrolled.after > scrolled.before && scrolled.onScreenLoaded,
+    `${scrolled.before} -> ${scrolled.after}`,
+  );
+
+  // 4. The rest of the night is warmed only on intent — and not on Save-Data.
+  const dwell = async (saveData) =>
+    intentRun({
+      saveData,
+      actions: async (p, { flyers }) => {
+        const before = distinct(flyers);
+        await p.waitForTimeout(9000);
+        return { before, after: distinct(flyers) };
+      },
+    });
+  const control = await dwell(false);
+  check(
+    "after the list has stayed in view the rest of the night's thumbnails are warmed",
+    control.after > control.before,
+    `${control.before} -> ${control.after}`,
+  );
+  const saver = await dwell(true);
+  check(
+    "a Save-Data client warms nothing, however long it dwells",
+    saver.after === saver.before,
+    `${saver.before} -> ${saver.after}`,
+  );
 }
 
 await browser.close();
