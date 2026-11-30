@@ -17,6 +17,11 @@ nobody else was running. Agents are named for their lane.
 | Una | Sonnet | Usability and the Apple-like scale |
 | Hal | Haiku | Research: favourites, SoundCloud and RA |
 | Pru | Haiku | Research: where and how to promote it |
+| Iris | Sonnet | Flyers that load fast |
+| Dara | Sonnet | The desktop layout |
+| Sam | Sonnet | Server hardening and cache fixes |
+| Rev | Sonnet | The code review due at landing 105 |
+| Ned | Haiku | The README |
 
 ---
 
@@ -563,3 +568,5 @@ A flyer image problem. I looked before handing it to anyone. On a phone every fl
 A smarter desktop version. I looked at that too. On a monitor the app is the phone layout stretched into two columns, with a phone's bottom sheet floating in the middle of the screen. Dara is building it properly: list on the left, a pane on the right that holds the map, then the event, then the DJ, a keyboard, and a phone layout that does not change by a pixel.
 
 And a word from the owner about us, which I will pass on exactly: we are a superstar team of developers, and we love New York and its nightlife. I would add only that the second half is the useful half. Every wrong answer this round has been wrong in a way a person who goes out would have caught: a car sent to a wildlife refuge, a set skipped on the stairs down to the club. Test like someone who is actually going.
+
+The owner then merged again without being asked, which made the hundred-and-fifth landing on main. Every seventh landing gets a code review in this repository, and a landing the owner makes by hand counts like any other, so Rev is reading that diff now: the player's recovery work and the venue code, both already live. Sam has the security and cache rulings from parts four and five. Ned, on the small model, has the README. Iris and Dara are back at their desks.
