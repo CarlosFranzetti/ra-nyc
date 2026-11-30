@@ -27,9 +27,12 @@ export interface PlayerHandle {
    * refused and the set sits silent until you press play — but an iframe that
    * has already played keeps its activation, and loading into it just works.
    *
+   * `startAt` (seconds) opens the set part-way in: a restart after a stall, or
+   * a set picked up where the last visit left it.
+   *
    * Optional: a provider without it falls back to being rebuilt.
    */
-  load?(set: ArtistSet): void;
+  load?(set: ArtistSet, startAt?: number): void;
 }
 
 /**
@@ -64,4 +67,6 @@ export type CreatePlayer = (
   set: ArtistSet,
   events: PlayerEvents,
   signal?: AbortSignal,
+  /** Seconds in to start from. Zero or absent: the top. */
+  startAt?: number,
 ) => Promise<PlayerHandle>;

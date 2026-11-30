@@ -120,7 +120,7 @@ const FAKE_SC = `
   window.__built = 0; window.__log = []; window.__seekLog = []; window.__widgets = [];
   function idOf(url){ var h=7; for(var i=0;i<url.length;i++){ h=(h*31+url.charCodeAt(i))>>>0; } return h; }
   function Widget(iframe){
-    var l={},pos=0,timer=null,activated=false,parsed=false,plays=0;
+    var l={},pos=0,timer=null,activated=false,parsed=false,plays=0,frozen=false;
     // The live widget names the sound in every event; cfg.noIds is one that does not.
     var sound=idOf(decodeURIComponent(iframe.src.split('url=')[1]||iframe.src).split('&')[0]);
     function dur(){ return cfg.duration||3600000; }
@@ -136,7 +136,7 @@ const FAKE_SC = `
       // As measured on the live widget: the first start is PAUSE, then PLAY, in the same instant.
       if(plays===1) emit(Events.PAUSE,P(pos));
       parsed=true; emit(Events.PLAY,P(pos));
-      timer=setInterval(function(){ pos+=250; tick();
+      timer=setInterval(function(){ if(frozen) return; pos+=250; tick();
         if(pos>=dur()){clearInterval(timer);timer=null;
           // A widget that reaches the end and never says so.
           if(cfg.noFinish) return;
@@ -144,11 +144,18 @@ const FAKE_SC = `
           // The live widget pauses, and only then says it finished.
           emit(Events.PAUSE,end);emit(Events.FINISH,end);} },250); }
     // Lets a check raise an error from the widget in the middle of a set.
-    window.__widgets.push({ error:function(){ window.__log.push('ERROR'); emit(Events.ERROR); } });
+    // As measured on the live widget: with the network cut mid-set it says nothing at
+    // all (no PAUSE, no ERROR) and the position freezes; \`stall()\` is that.
+    window.__widgets.push({ error:function(){ window.__log.push('ERROR'); emit(Events.ERROR); },
+      stall:function(){ frozen=true; }, unstall:function(){ frozen=false; } });
     return {
       bind:function(e,cb){(l[e]=l[e]||[]).push(cb); if(e===Events.READY) setTimeout(cb,cfg.readyDelay||40);},
       getDuration:function(cb){cb(parsed?dur():0);},
-      load:function(url,opts){ window.__log.push('load '+url); var stale=pos, old=sound; pos=0; activated=true;
+      load:function(url,opts){ window.__log.push('load '+url); frozen=false;
+        // As measured: a load() issued with no network is lost for good. No callback,
+        // no events, and nothing picks it up when the network returns.
+        if(cfg.deadWhenOffline && navigator.onLine===false){ window.__log.push('LOST'); return; }
+        var stale=pos, old=sound; pos=0; activated=true;
         if(timer){clearInterval(timer);timer=null;}
         // The live widget answers load() at once with a PLAY for the track it is leaving.
         setTimeout(function(){ emit(Events.PLAY,P(stale,old)); },3);
@@ -159,7 +166,7 @@ const FAKE_SC = `
         // A swap on a poor connection: it does call back, a long time later.
         var wait = cfg.slowLoad && url.indexOf(cfg.slowLoad)>-1 ? (cfg.slowLoadMs||25000) : (cfg.loadDelay||20);
         setTimeout(function(){ sound=idOf(url); if(opts&&opts.callback) opts.callback(); },wait); },
-      play:function(){ window.__log.push('play'); run(); },
+      play:function(){ window.__log.push('play'); if(frozen && cfg.playRevives) frozen=false; run(); },
       pause:function(){ window.__log.push('pause'); if(timer){clearInterval(timer);timer=null;} emit(Events.PAUSE,P(pos)); },
       seekTo:function(ms){ var old=pos; window.__seekLog.push(ms); pos=ms; tick();
         // A progress tick sent from the old position, landing after the seek.
@@ -646,17 +653,45 @@ async function panel(page) {
     const { context, page } = await boot({
       events: [mkEvent("1", "Night One", [1])],
       artists: { 1: { count: 2 } },
-      scApi: (r, n) => (n === 1 ? r.abort() : undefined),
+      scApi: (r, n) => (n <= 2 ? r.abort() : undefined),
     });
     await openArtist(page, "DJ1");
     await waitBar(page);
-    const failed = await until(page, (s) => /Couldn't load the player/.test(s.subtitle ?? ""));
+    // A blocked script is asked for again by itself (2 s, then 6 s) and the set plays.
+    const ok0 = await until(page, (s) => s.playBtn === "Pause" && !s.spinner, 14000);
+    check("a blocked player script is retried by itself and the set plays", ok0.playBtn === "Pause" && !/Couldn't/.test(ok0.subtitle ?? ""), `${ok0.playBtn} ${ok0.subtitle}`);
+    check("after two failures and one success: three requests, not a loop", page.apiHits.script === 3, `${page.apiHits.script} api.js requests`);
+    await context.close();
+  }
+  {
+    // Every retry fails: plain words at the end, never a skip, and Play tries again.
+    const { context, page } = await boot({
+      events: [mkEvent("1", "Night One", [1])],
+      clock: true,
+      artists: { 1: { count: 2 } },
+      scApi: (r, n) => (n <= 4 ? r.abort() : undefined),
+    });
+    const adv = async (ms) => {
+      for (let t = 0; t < ms; t += 500) {
+        await page.clock.runFor(500);
+        await sleep(25);
+      }
+    };
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await adv(12000);
+    check("while it is retrying the bar does not say it failed", !/Couldn't load the player/.test((await bar(page)).subtitle ?? ""), (await bar(page)).subtitle);
+    await adv(20000);
+    const failed = await bar(page);
     check("a player that cannot be built says so in plain words", /Couldn't load the player/.test(failed.subtitle ?? ""), failed.subtitle);
     check("without printing the script URL", !/https?:|\.js/.test(failed.subtitle ?? ""), failed.subtitle);
+    await adv(60000);
+    check("and it is never skipped, however long it sits", (await bar(page)).title === "DJ1 Set 1", (await bar(page)).title);
     await page.locator('button[aria-label="Play"]').first().click();
-    const ok = await until(page, (s) => s.playBtn === "Pause" && !s.spinner);
+    await adv(3000);
+    const ok = await bar(page);
     check("Play on the bar retries the build and the set plays", ok.playBtn === "Pause" && !/Couldn't/.test(ok.subtitle ?? ""), `${ok.playBtn} ${ok.subtitle}`);
-    check("with one extra request for the SDK, not a loop", page.apiHits.script === 2, `${page.apiHits.script} api.js requests`);
+    check("with exactly one more request", page.apiHits.script === 5, `${page.apiHits.script} api.js requests`);
     await context.close();
   }
   {
@@ -1496,6 +1531,185 @@ async function panel(page) {
       Number(dragged.max) - Number(dragged.value) <= 5, `value ${dragged.value} of ${dragged.max}`);
     await context.close();
   }
+}
+
+// ═══ 9. Staying with a set: the network, stalls, and picking up again ══════
+//
+// Each of these was measured on the live widget first (memorystate.md, "Staying
+// with a set"); the fake behaves the same way.
+
+{
+  console.log("\n== network and stalls ==");
+  const noticeOf = (page) =>
+    page.evaluate(() => document.querySelector("[data-player-host]")?.getAttribute("data-player-notice") ?? null);
+  const advanceBy = async (page, ms, step = 500) => {
+    for (let t = 0; t < ms; t += step) {
+      await page.clock.runFor(step);
+      await sleep(25);
+    }
+  };
+  const sc = (title, slug) => ({ ...mkSet(9, 1), id: `sc-${slug}`, title, url: `https://soundcloud.com/a/${slug}`, embedUrl: `https://w.soundcloud.com/player/?url=https%3A%2F%2Fsoundcloud.com%2Fa%2F${slug}`, duration: 3600 });
+  const playingNow = (b) => b.playBtn === "Pause" && !b.spinner;
+  const nextBtn = (page) => page.locator('button[aria-label="Next mix"]');
+  const base = (cfg) => ({
+    events: [mkEvent("1", "Night One", [1])],
+    clock: true,
+    cfg,
+    artists: { 1: { sets: [sc("First", "one"), sc("Second", "two"), sc("Third", "three")] } },
+  });
+
+  {
+    // A swap asked for with no network is lost; when the network returns it is asked for again.
+    const { context, page } = await boot(base({ deadWhenOffline: true }));
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await advanceBy(page, 3000);
+    await context.setOffline(true);
+    await sleep(100);
+    await nextBtn(page).click();
+    await advanceBy(page, 20000);
+    await context.setOffline(false);
+    await sleep(200);
+    await advanceBy(page, 3000);
+    const b = await bar(page);
+    check("a swap lost offline plays once the network returns", b.title === "Second" && playingNow(b), `${b.title} ${b.playBtn} spinner=${b.spinner}`);
+    check("and nothing was skipped", (await noticeOf(page)) !== "skipped", String(await noticeOf(page)));
+    const log = await logOf(page);
+    check("by asking the widget again, once", log.filter((e) => e === "LOST").length === 1 && loads(log) === 2, JSON.stringify(log.map((e) => e.slice(0, 8))));
+    await context.close();
+  }
+  {
+    // A set that goes quiet mid-play: said, not skipped, and gone when it carries on.
+    const { context, page } = await boot(base({}));
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await advanceBy(page, 4000);
+    await page.evaluate(() => window.__widgets[0].stall());
+    await advanceBy(page, 6000);
+    check("six seconds of silence mid-set say nothing", (await noticeOf(page)) === null, String(await noticeOf(page)));
+    await advanceBy(page, 6000);
+    const quiet = await bar(page);
+    check("at twelve the bar says it is slow", (await noticeOf(page)) === "waiting" && /Slow connection/.test(quiet.subtitle ?? ""), `${await noticeOf(page)} ${quiet.subtitle}`);
+    await page.evaluate(() => window.__widgets[0].unstall());
+    await advanceBy(page, 1500);
+    const b = await bar(page);
+    check("when the set carries on by itself the notice goes", (await noticeOf(page)) === null && playingNow(b) && b.title === "First", `${await noticeOf(page)} ${b.playBtn}`);
+    check("and the widget was left alone", loads(await logOf(page)) === 0, JSON.stringify(await logOf(page)));
+    await context.close();
+  }
+  {
+    // Still quiet at 20 s: ask it to play again, once.
+    const { context, page } = await boot(base({ playRevives: true }));
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await advanceBy(page, 4000);
+    const before = (await logOf(page)).filter((e) => e === "play").length;
+    await page.evaluate(() => window.__widgets[0].stall());
+    await advanceBy(page, 17000);
+    check("not nudged before twenty seconds", (await logOf(page)).filter((e) => e === "play").length === before);
+    await advanceBy(page, 8000);
+    const log = await logOf(page);
+    check("nudged once with play() at twenty", log.filter((e) => e === "play").length === before + 1, `${before} -> ${log.filter((e) => e === "play").length}`);
+    await advanceBy(page, 2000);
+    check("a widget that wakes to the nudge carries on, without a reload", playingNow(await bar(page)) && loads(log) === 0 && (await noticeOf(page)) === null, `${(await bar(page)).playBtn} ${await noticeOf(page)}`);
+    await context.close();
+  }
+  {
+    // Dead for 90 s with the network up: load the same set again, back where it was.
+    const { context, page } = await boot(base({}));
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await advanceBy(page, 12000);
+    const at = Number((await bar(page)).value);
+    await page.evaluate(() => window.__widgets[0].stall());
+    await advanceBy(page, 85000);
+    check("not reloaded at 85 s", loads(await logOf(page)) === 0);
+    await advanceBy(page, 12000);
+    const b = await bar(page);
+    const log = await logOf(page);
+    check("reloaded once at 90 s", loads(log) === 1, `loads ${loads(log)}`);
+    const seeks = await page.evaluate(() => window.__seekLog);
+    const landed = seeks[seeks.length - 1] / 1000;
+    check("seeked back to where it was", Math.abs(landed - at) <= 3, `was ${at}, seeked ${landed}`);
+    check("same set, playing, not skipped", b.title === "First" && playingNow(b) && (await noticeOf(page)) !== "skipped", `${b.title} ${b.playBtn} ${await noticeOf(page)}`);
+    await context.close();
+  }
+  {
+    // An outage is the network's: nothing is nudged or reloaded while offline.
+    const { context, page } = await boot(base({}));
+    await openArtist(page, "DJ1");
+    await waitBar(page);
+    await advanceBy(page, 3000);
+    await context.setOffline(true);
+    await page.evaluate(() => window.__widgets[0].stall());
+    await advanceBy(page, 120000, 1000);
+    const log = await logOf(page);
+    check("120 s offline: no nudge, no reload", loads(log) === 0 && log.filter((e) => e === "play").length === 1, JSON.stringify(log));
+    check("and the bar says it is waiting", (await noticeOf(page)) === "waiting", String(await noticeOf(page)));
+    await context.setOffline(false);
+    await page.evaluate(() => window.__widgets[0].unstall());
+    await advanceBy(page, 1500);
+    check("back online it carries on, notice gone", playingNow(await bar(page)) && (await noticeOf(page)) === null);
+    await context.close();
+  }
+}
+
+{
+  console.log("\n== resume where you were ==");
+  const MS = `
+    window.__msh = {};
+    if (typeof MediaSession !== "undefined") {
+      const set = MediaSession.prototype.setActionHandler;
+      MediaSession.prototype.setActionHandler = function (a, f) { window.__msh[a] = f; return set.apply(this, arguments); };
+    }`;
+  const sc = (title, slug) => ({ ...mkSet(9, 1), id: `sc-${slug}`, title, url: `https://soundcloud.com/a/${slug}`, embedUrl: `https://w.soundcloud.com/player/?url=https%3A%2F%2Fsoundcloud.com%2Fa%2F${slug}`, duration: 3600 });
+  const playingNow = (b) => b.playBtn === "Pause" && !b.spinner;
+  const { context, page } = await boot({
+    events: [mkEvent("1", "Night One", [1])],
+    init: [MS],
+    artists: { 1: { sets: [sc("First", "one"), sc("Second", "two"), sc("Third", "three")] } },
+  });
+  await openArtist(page, "DJ1");
+  await waitBar(page);
+  await until(page, playingNow);
+  await page.locator('button[aria-label="Next mix"]').click();
+  await until(page, (s) => s.title === "Second" && playingNow(s));
+  await sleep(3200);
+  const at = Number((await bar(page)).value);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector(SEEK, { timeout: 10000 });
+  await sleep(800);
+  const b = await bar(page);
+  check("reopened, the bar is back on the set that was playing", b.title === "Second" && /2 of 3/.test(b.subtitle ?? ""), `${b.title} ${b.subtitle}`);
+  check("paused, with nothing built or loading", b.playBtn === "Play" && !b.spinner && b.iframes === 0 && ((await page.evaluate(() => window.__built)) ?? 0) === 0, `${b.playBtn} iframes=${b.iframes}`);
+  check("at the position it was left", Math.abs(Number(b.value) - at) <= 4 && at > 2, `was ${at}, shows ${b.value}`);
+  // The lock screen's Play is a tap too.
+  await page.evaluate(() => window.__msh.play());
+  const p = await until(page, playingNow, 6000);
+  check("the lock screen's Play wakes it and it plays", playingNow(p) && p.title === "Second", `${p.title} ${p.playBtn}`);
+  const seeks = await page.evaluate(() => window.__seekLog);
+  check("opening where it was left, not at zero", seeks.length > 0 && Math.abs(seeks[0] / 1000 - at) <= 4, JSON.stringify(seeks));
+  // Lock-screen transport on a live set.
+  await page.evaluate(() => window.__msh.pause());
+  await sleep(300);
+  check("the lock screen's Pause pauses", (await bar(page)).playBtn === "Play" && (await logOf(page)).includes("pause"));
+  await page.evaluate(() => window.__msh.play());
+  check("and Play resumes", playingNow(await until(page, playingNow, 4000)));
+  await page.evaluate(() => window.__msh.nexttrack());
+  const n = await until(page, (s) => s.title === "Third", 5000);
+  check("Next from the lock screen goes to the next set", n.title === "Third", n.title);
+  await until(page, playingNow, 6000);
+  await sleep(500);
+  await page.evaluate(() => window.__msh.seekto({ seekTime: 900 }));
+  await sleep(300);
+  check("seekto from the lock screen seeks", (await page.evaluate(() => window.__seekLog)).slice(-1)[0] === 900000);
+  // Close forgets.
+  await page.locator('button[aria-label="Close player"]').click();
+  await sleep(600);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await sleep(1500);
+  check("after Close, reopening starts with no bar", !(await bar(page)).present);
+  await context.close();
 }
 
 await browser.close();

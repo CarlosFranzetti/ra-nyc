@@ -15,6 +15,7 @@ import {
   publishPlaybackState,
   publishPosition,
 } from "@/lib/mediaSession";
+import { forget, recall, saveQueue, savePosition } from "@/lib/playerMemory";
 import { playerFor, type PlayerHandle } from "@/lib/players";
 import type { ArtistSet } from "@/types/artist";
 
@@ -390,6 +391,29 @@ const SEEK_TAIL_S = 3;
 /** Previous restarts the set once it is further in than this, as every player does. */
 const RESTART_AFTER_S = 3;
 
+// ── Staying with a set that was playing ─────────────────────────────────────
+//
+// Measured against the live widget on 2026-11-29: with the network cut for 90 s
+// and for 240 s mid-set, the widget sends no event at all (no PAUSE, no ERROR),
+// the position freezes, and a few seconds after the network returns it carries
+// on by itself. So a stall is not a dead widget and is never skipped. What it
+// needs is to be *said*, which is the first fuse, and a way out for the case the
+// measurement could not produce: a widget that does not come back.
+/** Progress has stopped this long while playing: the bar says so. */
+const STALL_NOTICE_MS = 10_000;
+/** … and this long, online: ask the widget to play again, once. */
+const STALL_NUDGE_MS = 20_000;
+/** … and this long, online: load the same set again and seek back to where it was. */
+const STALL_RELOAD_MS = 90_000;
+const STALL_TICK_MS = 2_000;
+/**
+ * A provider script that will not load is retried before the bar says anything
+ * is wrong: a blocked request on a poor signal usually succeeds the second time.
+ */
+const BUILD_RETRY_MS = [2_000, 6_000, 15_000];
+/** How often the position is written down while a set plays. */
+const SAVE_EVERY_MS = 5_000;
+
 const PlayerContext = createContext<PlayerContextValue | null>(null);
 
 /**
@@ -453,6 +477,27 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
    * ticks belong to it and not to the title now on the bar.
    */
   const loadedIdRef = useRef<string | null>(null);
+  /** The listener paused: that is a statement, and nothing here may undo it. */
+  const userPausedRef = useRef(false);
+  /** The network went away while this set was loading, so what it asked for was lost. */
+  const offlineRef = useRef(false);
+  /** The last time the adapter said anything about where the set is. */
+  const lastProgressRef = useRef(0);
+  /** The last time the network came back; a stall is measured from here, not through an outage. */
+  const onlineAtRef = useRef(0);
+  const stallRef = useRef({ shown: false, nudged: false, reloaded: false });
+  /**
+   * Seconds to open the next load at: a stalled set loaded again, or a visit
+   * picked up where it was left. Read once, by the load that uses it.
+   */
+  const resumeAtRef = useRef<number | null>(null);
+  /** Where the set was when it was last reloaded for a stall; Play comes back to it. */
+  const recoverAtRef = useRef<number | null>(null);
+  /** Restored from the last visit and not yet started: nothing is built until a tap. */
+  const dormantRef = useRef(false);
+  const buildAttemptsRef = useRef(0);
+  const buildTimerRef = useRef<number | undefined>(undefined);
+  const buildUidRef = useRef<number | null>(null);
 
   // The queue as it is *now*, not as of the last render. Every dispatch also
   // runs the (pure) reducer on this copy, so a second call in the same tick —
@@ -552,6 +597,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const listenerActed = useCallback(() => {
     skipsRef.current = 0;
     blockedRef.current = false;
+    // A new choice is not a recovery of the old one, and a restored set the
+    // listener has moved away from is no longer waiting to be resumed.
+    recoverAtRef.current = null;
     showNotice(null);
   }, [showNotice]);
 
@@ -561,6 +609,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     startedRef.current = true;
     clearFuse();
     skipsRef.current = 0;
+    recoverAtRef.current = null;
     // Not gated on `blockedRef`: the retry tap clears that before the set plays.
     // "Skipped" stays: it is about the set before this one.
     setNotice((n) => (n?.kind === "blocked" || n?.kind === "waiting" ? null : n));
@@ -577,7 +626,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   advanceRef.current = () => {
     clearEnd();
     dispatch({ type: "ADVANCE" });
-    if (stateRef.current.ended) setPlaying(false);
+    if (stateRef.current.ended) {
+      setPlaying(false);
+      // Finished is not "where I was".
+      forget();
+    }
   };
 
   // A set that cannot be played: skip it, say so, and after `SKIP_LIMIT` in a
@@ -587,6 +640,24 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     const live = stateRef.current;
     const failed = live.entries[live.index];
     if (!failed) return;
+    if (recoverAtRef.current !== null) {
+      // A set that was playing, stalled, and did not come back when it was
+      // loaded again. It is not a dead set — an hour in is no time to be thrown
+      // out of it — so the queue stops here and Play tries once more from the
+      // same place.
+      idleRef.current = true;
+      blockedRef.current = true;
+      try {
+        handleRef.current?.pause();
+      } catch {
+        /* a widget that never came up has nothing to pause */
+      }
+      setLoading(false);
+      setPlaying(false);
+      setError(null);
+      showNotice({ kind: "blocked", title: failed.set.title, reason });
+      return;
+    }
     if (skipsRef.current >= SKIP_LIMIT) {
       idleRef.current = true;
       blockedRef.current = true;
@@ -652,13 +723,33 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     readyRef.current = false;
     startedRef.current = false;
     idleRef.current = false;
+    userPausedRef.current = false;
+    // A load that begins with no network has asked for something that will
+    // never arrive; the `online` handler below asks again.
+    offlineRef.current = typeof navigator !== "undefined" && navigator.onLine === false;
+    lastProgressRef.current = performance.now();
+    stallRef.current = { shown: false, nudged: false, reloaded: false };
+    if (buildUidRef.current !== entry?.uid) {
+      buildUidRef.current = entry?.uid ?? null;
+      buildAttemptsRef.current = 0;
+    }
+    window.clearTimeout(buildTimerRef.current);
     clearEnd();
     setNotice((n) => (n?.kind === "waiting" ? null : n));
+    setError(null);
+    setDuration(current.duration);
+    if (dormantRef.current) {
+      // Picked up from the last visit: show where it was, build nothing, and
+      // start no clock. The first tap builds it.
+      clearFuse();
+      setLoading(false);
+      setPlaying(false);
+      setPosition(resumeAtRef.current ?? 0);
+      return;
+    }
     arm();
     setLoading(true);
-    setError(null);
-    setPosition(0);
-    setDuration(current.duration);
+    setPosition(resumeAtRef.current ?? 0);
   }, [current?.id, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Builds — or reuses — the player for whatever is current.
@@ -679,9 +770,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     if (!current || !host) return undefined;
 
     loadedIdRef.current = current.id;
+    // Restored from the last visit: nothing is built until the listener taps.
+    if (dormantRef.current) return undefined;
+    const startAt = resumeAtRef.current ?? 0;
+    resumeAtRef.current = null;
     const existing = handleRef.current;
     if (existing && existing.provider === current.provider && existing.load) {
-      existing.load(current);
+      existing.load(current, startAt);
       setSeekable(existing.seekable);
       return undefined;
     }
@@ -724,6 +819,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           }),
           onProgress: live((at, length) => {
             if (loadedIdRef.current !== currentIdRef.current) return;
+            lastProgressRef.current = performance.now();
+            if (stallRef.current.shown) {
+              // It came back by itself, which is what the live widget does.
+              stallRef.current = { shown: false, nudged: false, reloaded: false };
+              setNotice((n) => (n?.kind === "waiting" ? null : n));
+            }
             setPosition(at);
             if (length) setDuration(length);
             // The synthetic zero an adapter sends at a swap is not sound.
@@ -750,6 +851,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             setLoading(false);
             setError(null);
             setPlaying(true);
+            userPausedRef.current = false;
+            lastProgressRef.current = performance.now();
             markStarted();
             if (stateRef.current.ended) dispatch({ type: "RESUMED" });
           }),
@@ -776,7 +879,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
             setPlaying(false);
             giveUpRef.current("error");
           }),
-        }, controller.signal);
+        }, controller.signal, startAt);
 
         // The track changed while the SDK was loading; this player is already
         // obsolete and must not be left running in the host.
@@ -786,6 +889,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         adopted = true;
+        buildAttemptsRef.current = 0;
         killRef.current = () => {
           dead = true;
         };
@@ -797,12 +901,30 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         // URL, which is what the bar used to print.
         void cause;
         buildFailedRef.current = true;
+        // Not skipped: a provider script that would not load says nothing about
+        // this set, and the next one would fail the same way. So it is asked for
+        // again, a little later each time, with the bar still loading — a blocked
+        // request on a poor signal usually works the second time — and only when
+        // that has run out does the bar say so and offer a retry.
+        const wait = BUILD_RETRY_MS[buildAttemptsRef.current];
+        if (wait !== undefined) {
+          buildAttemptsRef.current += 1;
+          const uid = stateRef.current.entries[stateRef.current.index]?.uid;
+          window.clearTimeout(buildTimerRef.current);
+          buildTimerRef.current = window.setTimeout(() => {
+            const now = stateRef.current;
+            if (now.entries[now.index]?.uid !== uid) return;
+            if (!buildFailedRef.current || handleRef.current) return;
+            buildFailedRef.current = false;
+            dispatch({ type: "RETRY" });
+          }, wait);
+          return;
+        }
+        clearFuse();
+        idleRef.current = true;
         setError(BUILD_FAILED);
         setLoading(false);
         setPlaying(false);
-        // Not skipped: a provider script that would not load says nothing about
-        // this set, and the next one would fail the same way. The bar offers a
-        // retry instead.
       }
     })();
 
@@ -821,12 +943,165 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       window.clearTimeout(fuseRef.current);
       window.clearTimeout(endRef.current);
       window.clearTimeout(noticeTimerRef.current);
+      window.clearTimeout(buildTimerRef.current);
       killRef.current();
       handleRef.current?.destroy();
       handleRef.current = null;
     },
     [],
   );
+
+  // ── Remembering, and picking up again ──────────────────────────────────────
+  //
+  // Declared before the effect that saves, and only ever *reads* storage here:
+  // an empty queue at mount is the app starting, not the listener closing it,
+  // and must not wipe what is about to be restored.
+  useEffect(() => {
+    if (stateRef.current.entries.length > 0) return;
+    const memory = recall();
+    if (!memory) return;
+    const { queue: saved, seconds } = memory;
+    const live = saved.entries[saved.index]?.set;
+    // Within the last half-minute of a set is "I finished it", not "resume".
+    const resumable =
+      live?.duration && seconds >= live.duration - 30 ? 0 : seconds;
+    dormantRef.current = true;
+    resumeAtRef.current = resumable > 0 ? resumable : null;
+    dispatch({
+      type: "PLAY_SETS",
+      items: saved.entries.map((e) =>
+        mint({ set: e.set, artistName: e.artistName, source: e.source }),
+      ),
+      start: saved.index,
+    });
+  }, [dispatch]);
+
+  // The queue, when it changes.
+  useEffect(() => {
+    if (entries.length === 0) return undefined;
+    const timer = window.setTimeout(() => {
+      saveQueue(
+        entries.map((e) => ({ set: e.set, artistName: e.artistName, source: e.source })),
+        index,
+      );
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [entries, index]);
+
+  // The position, every few seconds while a set is sounding, and once more as
+  // the page goes: a killed Home Screen app gets no chance to write at the end.
+  useEffect(() => {
+    if (!current) return undefined;
+    const write = () => {
+      if (dormantRef.current || !startedRef.current || !currentIdRef.current) return;
+      savePosition(currentIdRef.current, positionRef.current);
+    };
+    const timer = window.setInterval(write, SAVE_EVERY_MS);
+    const onHide = () => {
+      if (document.visibilityState === "hidden") write();
+    };
+    window.addEventListener("pagehide", write);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", write);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── The network coming and going ───────────────────────────────────────────
+  //
+  // Measured on the live widget: a `load()` issued with no network is lost for
+  // good — the widget never calls back and never errors, and it does not pick
+  // the request up when the network returns (a minute online later it was still
+  // silent, until the watchdog skipped a perfectly good set). So when the
+  // network comes back and the set never began, it is asked for again. A set
+  // that was playing needs no such help: the widget resumes by itself.
+  useEffect(() => {
+    const onOffline = () => {
+      offlineRef.current = true;
+    };
+    const onOnline = () => {
+      onlineAtRef.current = performance.now();
+      const wasOffline = offlineRef.current;
+      offlineRef.current = false;
+      const live = stateRef.current;
+      if (!live.entries[live.index] || dormantRef.current) return;
+      if (buildFailedRef.current && !handleRef.current) {
+        buildAttemptsRef.current = 0;
+        window.clearTimeout(buildTimerRef.current);
+        buildFailedRef.current = false;
+        dispatch({ type: "RETRY" });
+        return;
+      }
+      if (
+        wasOffline &&
+        !startedRef.current &&
+        !userPausedRef.current &&
+        !blockedRef.current
+      ) {
+        dispatch({ type: "RETRY" });
+      }
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, [dispatch]);
+
+  // ── A set that was playing and has gone quiet ──────────────────────────────
+  useEffect(() => {
+    if (!current) return undefined;
+    let last = performance.now();
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const gap = now - last;
+      last = now;
+      // This timer itself was frozen — a phone in a pocket, a laptop lid — so the
+      // silence since the last tick is not evidence about the widget.
+      if (gap > STALL_TICK_MS * 3) {
+        lastProgressRef.current = now;
+        return;
+      }
+      if (
+        !startedRef.current ||
+        idleRef.current ||
+        userPausedRef.current ||
+        dormantRef.current ||
+        !playingRef.current ||
+        !handleRef.current
+      ) {
+        return;
+      }
+      const silent = now - Math.max(lastProgressRef.current, onlineAtRef.current);
+      const stall = stallRef.current;
+      if (silent >= STALL_NOTICE_MS && !stall.shown) {
+        stall.shown = true;
+        const live = stateRef.current;
+        const title = live.entries[live.index]?.set.title ?? "";
+        showNotice({ kind: "waiting", title, reason: "stalled" });
+      }
+      // An outage is the network's, and nothing here can mend it.
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (silent >= STALL_NUDGE_MS && !stall.nudged) {
+        stall.nudged = true;
+        try {
+          handleRef.current.play();
+        } catch {
+          /* a widget that is not there cannot be asked */
+        }
+      }
+      if (silent >= STALL_RELOAD_MS && !stall.reloaded) {
+        stall.reloaded = true;
+        recoverAtRef.current = positionRef.current;
+        resumeAtRef.current = positionRef.current;
+        dispatch({ type: "RETRY" });
+      }
+    }, STALL_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [current?.id, dispatch, showNotice]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Lock screen / notification shade. Metadata follows the track — with this
   // entry's own DJ, not the queue's first; the handlers route the OS buttons
@@ -864,6 +1139,19 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     publishPosition(position, duration);
   }, [position, duration]);
 
+  /**
+   * A set restored from the last visit has no player behind it. The first tap
+   * builds one — inside the tap, which is what a browser wants before it will
+   * start sound — and it opens where the last visit stopped.
+   */
+  const wake = useCallback((): boolean => {
+    if (!dormantRef.current) return false;
+    dormantRef.current = false;
+    skipsRef.current = 0;
+    dispatch({ type: "RETRY" });
+    return true;
+  }, [dispatch]);
+
   const playSets = useCallback(
     (
       sets: ArtistSet[],
@@ -872,20 +1160,32 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       from: PlaybackSource | null = null,
     ) => {
       if (sets.length === 0) return;
-      listenerActed();
       const target = Math.min(Math.max(startIndex, 0), sets.length - 1);
+      // The set that was restored from the last visit and has not been started:
+      // tapping it is the tap that resumes it.
+      const resumingRestored =
+        dormantRef.current && currentIdRef.current === sets[target]?.id;
+      if (!resumingRestored) {
+        dormantRef.current = false;
+        resumeAtRef.current = null;
+      }
+      listenerActed();
       dispatch({
         type: "PLAY_SETS",
         items: sets.map((set) => mint({ set, artistName: name, source: from })),
         start: target,
       });
+      if (resumingRestored) {
+        wake();
+        return;
+      }
       // Tapping the set that is already loaded should resume it, not tear the
       // player down and rebuild it from zero.
       if (handleRef.current && currentIdRef.current === sets[target]?.id) {
         handleRef.current.play();
       }
     },
-    [dispatch, listenerActed],
+    [dispatch, listenerActed, wake],
   );
 
   const appendSets = useCallback(
@@ -916,14 +1216,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       // Already the live set — resume rather than splicing a second copy of it
       // in beside itself.
       if (playingEntry && keyOf(playingEntry.set) === keyOf(set)) {
-        handleRef.current?.play();
+        if (!wake()) handleRef.current?.play();
         return playingEntry.uid;
       }
+      dormantRef.current = false;
+      resumeAtRef.current = null;
       const item = mint({ set, artistName: name, source: from });
       dispatch({ type: "PLAY_NEXT", item });
       return item.uid;
     },
-    [dispatch, listenerActed],
+    [dispatch, listenerActed, wake],
   );
 
   const insertAfter = useCallback(
@@ -944,9 +1246,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const jumpTo = useCallback(
     (position: number) => {
       listenerActed();
+      if (dormantRef.current && position === stateRef.current.index) {
+        wake();
+        return;
+      }
+      if (position !== stateRef.current.index) {
+        dormantRef.current = false;
+        resumeAtRef.current = null;
+      }
       dispatch({ type: "JUMP", position });
     },
-    [dispatch, listenerActed],
+    [dispatch, listenerActed, wake],
   );
 
   const removeAt = useCallback(
@@ -957,18 +1267,26 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         stopRef.current();
         return;
       }
+      if (position === stateRef.current.index) {
+        dormantRef.current = false;
+        resumeAtRef.current = null;
+      }
       dispatch({ type: "REMOVE", position });
     },
     [dispatch],
   );
 
-  const toggle = useCallback(() => {
+  /** Play, from the bar, the lock screen, or anywhere else that means "go". */
+  const requestPlay = useCallback(() => {
+    if (wake()) return;
     if (blockedRef.current) {
       // The queue stopped on a dead set and asked for a tap. Try that set again;
-      // the notice stays until it actually plays.
+      // the notice stays until it actually plays. A set that stalled is tried
+      // again from where it was.
       skipsRef.current = 0;
       blockedRef.current = false;
       idleRef.current = false;
+      resumeAtRef.current = recoverAtRef.current;
       dispatch({ type: "RETRY" });
       return;
     }
@@ -980,37 +1298,55 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (buildFailedRef.current) {
         buildFailedRef.current = false;
         skipsRef.current = 0;
+        buildAttemptsRef.current = 0;
+        window.clearTimeout(buildTimerRef.current);
         dispatch({ type: "RETRY" });
       }
       return;
     }
-    if (playing) {
-      // A listener's pause is not a stall.
-      idleRef.current = true;
-      clearFuse();
-      showNotice(null);
-      handle.pause();
-      // The adapter confirms a pause with an event, but while a swap is in
-      // flight the last `playing` is the *outgoing* track's — show Pause as
-      // pressed now rather than leaving a button that says Pause on a paused
-      // player.
-      if (loadingRef.current) setPlaying(false);
-    } else {
-      skipsRef.current = 0;
-      idleRef.current = false;
-      handle.play();
-      arm();
-    }
-  }, [playing, dispatch, arm, clearFuse, showNotice]);
+    skipsRef.current = 0;
+    idleRef.current = false;
+    userPausedRef.current = false;
+    handle.play();
+    arm();
+  }, [dispatch, arm, wake]);
+
+  const requestPause = useCallback(() => {
+    // A listener's pause is not a stall.
+    userPausedRef.current = true;
+    idleRef.current = true;
+    clearFuse();
+    showNotice(null);
+    handleRef.current?.pause();
+    // The adapter confirms a pause with an event, but while a swap is in
+    // flight the last `playing` is the *outgoing* track's — show Pause as
+    // pressed now rather than leaving a button that says Pause on a paused
+    // player.
+    if (loadingRef.current) setPlaying(false);
+  }, [clearFuse, showNotice]);
+
+  const toggle = useCallback(() => {
+    if (playing && !blockedRef.current) requestPause();
+    else requestPlay();
+  }, [playing, requestPause, requestPlay]);
 
   const next = useCallback(() => {
     listenerActed();
+    if (stateRef.current.index < stateRef.current.entries.length - 1) {
+      dormantRef.current = false;
+      resumeAtRef.current = null;
+    }
     dispatch({ type: "NEXT" });
   }, [dispatch, listenerActed]);
   const previous = useCallback(() => {
     listenerActed();
     // Further than a few seconds in, Previous means "from the top", on the first
     // set as much as any other. The lock screen's button comes through here too.
+    if (dormantRef.current && positionRef.current > RESTART_AFTER_S) {
+      resumeAtRef.current = null;
+      setPosition(0);
+      return;
+    }
     const handle = handleRef.current;
     if (handle && !loadingRef.current && positionRef.current > RESTART_AFTER_S) {
       handle.seek(0);
@@ -1018,6 +1354,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       clearEnd();
       return;
     }
+    dormantRef.current = false;
+    resumeAtRef.current = null;
     dispatch({ type: "PREV" });
   }, [dispatch, listenerActed, clearEnd]);
 
@@ -1028,6 +1366,13 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     // call would drop the seek while `setPosition` still moved the playhead,
     // so the bar would show a position playback never went to. The same window
     // applies to the OS: a lock-screen seekto arrives with no clamp at all.
+    if (dormantRef.current && Number.isFinite(seconds)) {
+      // Nothing is loaded yet; the set will open where the listener put it.
+      const at = Math.max(0, seconds);
+      resumeAtRef.current = at > 0 ? at : null;
+      setPosition(at);
+      return;
+    }
     const handle = handleRef.current;
     if (!handle || loadingRef.current || !Number.isFinite(seconds)) return;
     const length = durationRef.current;
@@ -1051,6 +1396,11 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     blockedRef.current = false;
     showNotice(null);
     destroyHandle();
+    window.clearTimeout(buildTimerRef.current);
+    dormantRef.current = false;
+    resumeAtRef.current = null;
+    recoverAtRef.current = null;
+    forget();
     currentIdRef.current = null;
     buildFailedRef.current = false;
     dispatch({ type: "STOP" });
@@ -1071,14 +1421,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       return undefined;
     }
     bindHandlers({
-      play: () => handleRef.current?.play(),
-      pause: () => handleRef.current?.pause(),
+      // The same paths as the bar's own button, so a tap on the lock screen
+      // wakes a restored set, retries a stopped one and keeps the watchdog's
+      // bookkeeping straight, instead of poking the widget behind its back.
+      play: requestPlay,
+      pause: requestPause,
       next,
       previous,
       seek,
     });
     return () => bindHandlers(null);
-  }, [current, next, previous, seek]);
+  }, [current, next, previous, seek, requestPlay, requestPause]);
 
   const isCurrent = useCallback(
     (setId: string) => current?.id === setId,
