@@ -2908,6 +2908,57 @@ with ten checks on it; `npm run test:live` is the real thing, outside
 Chromium; the owner listens in WebKit. `readthis.md` §0 asks for what the bar
 says if it happens again.
 
+### 3.x · Desktop: two panes, behind one media query
+
+The app was drawn for a phone and on a laptop it was the phone stretched: two
+columns of phone cards, a bottom sheet floating mid-screen, nothing for a mouse
+or a keyboard. Now a wide screen with a mouse gets a real layout, and nothing
+else does.
+
+**One definition of "desktop".** `(min-width: 1024px) and (pointer: fine)`, in
+`src/lib/desktopQuery.ts`, which imports nothing so `tailwind.config.ts` can
+read it. It is the `desk:` Tailwind variant / `@screen desk` in CSS *and* the
+argument to `matchMedia` in `useIsDesktop()`, so CSS and JS cannot disagree
+(a unit test pins both to the constant). The pointer half is the point: an iPad
+at 1024 or a phone on its side keeps the touch layout, as drawn.
+
+**The frame.** Header, then a list column (one column, `--desk-list-w`) and a
+detail pane, then the transport. The document does not scroll; each column does,
+and the rail + chips are one sticky band atop the list column.
+
+**The sheets are not forked.** `ui/drawer.tsx` is the switch: `<Drawer panel>`
+on desktop renders its children through a context and `DrawerContent` portals
+them into the pane element (HomePage provides it with `PaneTarget`) instead of
+vaul's overlay. Event, artist, venue and map are layers in the pane
+(`paneLevel` 1 / 2 / 2 / 0: higher covers lower, the earlier one stays mounted
+underneath so its scroll survives). The map is the floor: with nothing selected
+it is what the pane shows, and the Map chip means "put everything else away".
+Customize is deliberately *not* a panel; it was already a right-hand drawer.
+Search is the same component restyled as a card over a dimmed page.
+
+**Keyboard** (`hooks/useDesktopShortcuts.ts`): J/K/Up/Down *move focus between
+cards* rather than keeping a cursor of their own, so the focus ring is the
+cursor, Enter opens natively and a screen reader follows. Never while typing,
+never with a modifier, and nothing fires while a modal (Customize, the
+calendar, search, the flyer, the shortcuts card) is up. Space plays/pauses unless
+a control owns it; an event card does not, because Enter opens it.
+
+**The address** (`?e=<id>&d=<night>`) is desktop-only: the phone never reads or
+writes it. The effect that reads it reacts to the address *changing*, not to its
+value, because React Router commits a navigation one render after the click and
+"the address says no event" is true for exactly that frame.
+
+**The wide columns test moved.** `tests/layout.e2e.mjs` asserted two columns at
+1440 and three at 1920 with a mouse; that is the stretched grid this retires, so
+those four measures now run on a touch context, where it is unchanged.
+`tests/desktop.e2e.mjs` asserts the new layout and that under 1024, and on touch
+at any width, the phone is untouched.
+
+Not verified: real Safari on a Mac, a real trackpad. Wanted from the flyer
+component: a source of about 640px for the pane (it draws at ~19rem).
+
+---
+
 ## 4 · Map of the code
 
 ```

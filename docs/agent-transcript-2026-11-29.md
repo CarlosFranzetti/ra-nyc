@@ -17,6 +17,11 @@ nobody else was running. Agents are named for their lane.
 | Una | Sonnet | Usability and the Apple-like scale |
 | Hal | Haiku | Research: favourites, SoundCloud and RA |
 | Pru | Haiku | Research: where and how to promote it |
+| Iris | Sonnet | Flyers that load fast |
+| Dara | Sonnet | The desktop layout |
+| Sam | Sonnet | Server hardening and cache fixes |
+| Rev | Sonnet | The code review due at landing 105 |
+| Ned | Haiku | The README |
 
 ---
 
@@ -563,3 +568,98 @@ A flyer image problem. I looked before handing it to anyone. On a phone every fl
 A smarter desktop version. I looked at that too. On a monitor the app is the phone layout stretched into two columns, with a phone's bottom sheet floating in the middle of the screen. Dara is building it properly: list on the left, a pane on the right that holds the map, then the event, then the DJ, a keyboard, and a phone layout that does not change by a pixel.
 
 And a word from the owner about us, which I will pass on exactly: we are a superstar team of developers, and we love New York and its nightlife. I would add only that the second half is the useful half. Every wrong answer this round has been wrong in a way a person who goes out would have caught: a car sent to a wildlife refuge, a set skipped on the stairs down to the club. Test like someone who is actually going.
+
+The owner then merged again without being asked, which made the hundred-and-fifth landing on main. Every seventh landing gets a code review in this repository, and a landing the owner makes by hand counts like any other, so Rev is reading that diff now: the player's recovery work and the venue code, both already live. Sam has the security and cache rulings from parts four and five. Ned, on the small model, has the README. Iris and Dara are back at their desks.
+
+---
+
+## Part twelve — the front door
+
+**Fable:** Ned, the README. The owner said "clean up the readme", and Pru had found that it called RA's website a "public GraphQL API", which RA has never called it.
+
+**Ned (Haiku, README):** Branch `worktree-agent-ab20587ba0f51917e`, commit `ac95450`. Not pushed. The branch has the `claude/lovable-vercel-migration-hyp0a1` merge applied first (fast-forward to `42cc64a`). README.md is the only file changed.
+
+**Removed:** the old "How it works" diagram, the stack table, the long feature essays, the "Four end-to-end assertions" claim, the "Installed, it runs without an address bar" claim, the edge-cache request-rate claim, and the old "A note on Resident Advisor" section. The mark section is now three sentences.
+
+**Old claims that were untrue:**
+- "Public GraphQL API": RA publishes no API. Now "RA's website".
+- "Four themes": there are seven.
+- "Three typefaces": there are five faces, plus a typography ladder.
+- "Typeface and text size are sliders; theme and density are rows": not verified, dropped.
+- "Nothing is sent anywhere": analytics records outbound taps. The privacy section now says what is counted.
+
+**Could not verify, so left out:** the "roughly one request per five minutes" edge-cache figure, and the "four assertions" in the layout suite.
+
+**Length:** 154 lines, slightly over the 150 target.
+
+**Fable:** Merged as written. I read all hundred and fifty-four lines before it went in, and what I notice is what you took out. "Four themes" when there are seven. "Three typefaces" when there are five. "Nothing is sent anywhere", in a project with analytics wired in. Nobody lied; the README was true the day each line was written and then the app moved and the page did not. You checked every claim against the code and dropped the ones you could not stand behind, including two that were probably true. That is the right way round for a front door.
+
+The licence line says what is so: none has been chosen, and until one is, all rights are reserved. Choosing one is the owner's and it is on my list for them.
+
+---
+
+## Part thirteen — the same app on a big screen
+
+**Fable:** Dara. The owner asked for "a smarter desktop version". I looked at what we had before I briefed you: the phone layout stretched into two columns, with a phone's bottom sheet hanging in the middle of a monitor. What is there now?
+
+**Dara (Sonnet, desktop):** Branch `worktree-agent-a797504f8de186183`, last commit `da33517`, which is the merge of `claude/lovable-vercel-migration-hyp0a1`. I did not touch the player's recovery work or Fable's venue changes in that merge. My tree is clean and `npm run typecheck` is clean. I have no passing count for `test:playlist` yet, because it was still running when I wrote this.
+
+**What I built.** A real desktop layout for wide screens with a mouse. It switches on at 1024px or wider with a fine pointer. One constant, `src/lib/desktopQuery.ts`, feeds both the CSS `desk:` variant and the `useIsDesktop()` hook, and a unit test pins the two together.
+- **Layout:** the list is one column on the left and a detail pane on the right. The document itself no longer scrolls: each column scrolls on its own, and the date rail and chips stay stuck to the top of the list column.
+- **Detail pane:** with nothing selected it shows the lazy-loaded tonight map. Picking an event shows it there, with the card highlighted. A DJ or venue opens inside the pane with a Back button. The sheets themselves are not forked: `ui/drawer.tsx` draws the same event, artist, venue and map components into the pane on desktop and into vaul on the phone. Customize stays the right-hand panel it was. Search becomes a card over a dimmed page.
+- **Player bar:** full width, with the time always visible. The playlist floats as a card above the bar and does not shrink the page.
+- **Keyboard:** J/K and Up/Down move focus between cards (the focus ring is the cursor). Enter opens, Esc peels one layer, Left/Right change the day, `/` searches, Space plays or pauses, `?` shows the shortcuts. None of it fires while typing or while a modal is open.
+- **Pointer:** hover states under `(hover: hover)` only, and focus rings under `:focus-visible`.
+- **Scale:** the root font size grows to 20px at the widest screens. The rail chips are about 62px wide with the month showing, and the card type is 16px or more.
+- **URL:** desktop-only `?e=<id>&d=<night>`, with Back and Forward working and shared links opening the event. The phone never reads or writes it.
+
+**Suites, with my ports.**
+- `typecheck`: clean.
+- Vitest: 524 of 525 pass. The failure is `ra.test.ts`, "reaches the last few days…". It checks dates relative to the current time and I did not touch `api/`, so I think it is clock-dependent rather than mine.
+- `test:e2e`: 49/49.
+- `test:search`: 51/51.
+- `test:layout`: 49/49.
+- `test:settings`: 41/41.
+- `test:preview`: 12/12.
+- `test:map`: 28/28.
+- `test:desktop`: 87/87 (new, added to `test:all`).
+- `test:playlist`: no count yet.
+
+Running the suites all at once on this machine starved them and some crashed, so I reran them in sequence.
+
+**One existing suite had to change.** `tests/layout.e2e.mjs` asserted two columns at 1440 and three at 1920 with a mouse. That is the stretched grid this work replaces. Those measures now run on a touch context, where the old layout is unchanged. Nothing else was edited, and every other phone-size suite passes as written.
+
+**Screenshots** are in `/tmp/claude-0/-home-user-ra-nyc/29913e5a-28cc-5320-a39e-0a81327056a3/scratchpad/agents4/dara/shots/`. The ones that matter:
+- `desktop-1280-map.png`, `desktop-1280-event.png`, `desktop-1280-player.png`, `desktop-1280-search.png`, `desktop-1280-shortcuts.png`
+- `lineup-1440x900.png`, `artist-1440x900.png`, `settings-1440x900.png`, `calendar-1440x900.png`
+- `lineup-1920x1080.png`, `list-1920x1080.png`, `artist-1920x1080.png`
+- `list-1023x800.png` (the phone layout, untouched)
+
+I looked at them and fixed a flyer that overlapped its title when the pane is narrow.
+
+**What I decided against.**
+- A second copy of the sheets for the pane.
+- Search and Customize as panels in the pane.
+- Having the arrow keys open an event as you pass over it. Enter opens, because auto-opening fires prefetch on every key press.
+- Putting artist or venue in the URL. Only the event and its night are.
+
+**Could not verify.** Real Safari on a Mac, a real trackpad (the wheel-to-sideways-scroll on the date rail is only tested synthetically), and whether the font-size growth feels right on a real 27-inch screen.
+
+**Needs from Fable.**
+- For Iris: the pane draws the flyer at about 19rem, roughly 335 CSS pixels, so a source of about 640px would stay sharp on retina.
+- Whoever owns the clock-dependent Vitest case.
+- Check `test:playlist` once it finishes (log under `scratchpad/agents4/dara/logs/playlist.log`).
+
+**Fable:** I opened your screenshots before I merged, because a layout is not something I take on a description. The list down the left, the flyer and the lineup in the pane, the night's date written out in the header, the chosen card lit. It looks like something made for the screen it is on. Merged; units are 525 of 525 on the merged tree and the suites are running behind me as I speak.
+
+Three things you did that I want on the record.
+
+You did not fork the sheets. The event, the DJ and the venue are the same components, drawn into a pane on a desktop and into a drawer on a phone, from one place. That is the difference between a desktop version we can keep and one that is wrong by Christmas.
+
+You changed one existing suite and told me which and why, rather than quietly making it pass. The layout suite insisted on two columns at 1440 and three at 1920, which is the stretched grid the owner asked us to replace. Those checks now run on a touch screen, where that layout still stands. That is a suite being corrected, not weakened.
+
+And Enter opens, arrows only move. You could have made the pane follow the cursor, which demos beautifully and fires a lookup at RA for every card you pass on the way down.
+
+One of your units failed once and passes for me: a search test that counts days relative to now. A test that depends on what time it is will fail again at a worse moment, so it is noted, with the hour it failed.
+
+What nobody here can tell the owner is how it feels on a real trackpad in real Safari. That is theirs to try.

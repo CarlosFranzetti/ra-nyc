@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { format } from "date-fns";
-import { CalendarDays, Search } from "lucide-react";
+import { CalendarDays, Keyboard, Search } from "lucide-react";
 import { DividedBoxes } from "@/components/DividedBoxes";
+import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { NO_TAPS, tap, type TapState } from "@/lib/secretTaps";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +24,8 @@ interface HeaderProps {
   eventCount: number;
   /** Double-tap on the logo: back to tonight, freshly loaded. */
   onToday: () => void;
+  /** Desktop only: opens the list of keyboard shortcuts. */
+  onShortcuts?: () => void;
 }
 
 /** How long each face of the caption holds before it swaps. */
@@ -60,7 +63,9 @@ export function Header({
   onSearchClick,
   eventCount,
   onToday,
+  onShortcuts,
 }: HeaderProps) {
+  const desktop = useIsDesktop();
   /**
    * Double-tap the logo and you are back on tonight.
    *
@@ -130,8 +135,9 @@ export function Header({
    */
   const [showCount, setShowCount] = useState(false);
   useEffect(() => {
-    // Nothing to alternate with until the day has loaded.
-    if (eventCount <= 0) {
+    // Nothing to alternate with until the day has loaded. And on desktop
+    // nothing to alternate at all: there is room to say both at once.
+    if (eventCount <= 0 || desktop) {
       setShowCount(false);
       return undefined;
     }
@@ -144,11 +150,16 @@ export function Header({
     // interval on every swap, which is a new full-length hold each time and
     // works — but a tap would then also silently restart it, and the reset is
     // handled explicitly below so it is visible where it happens.
-  }, [eventCount]);
+  }, [eventCount, desktop]);
 
-  const caption = showCount
-    ? `${eventCount} event${eventCount !== 1 ? "s" : ""}`
-    : format(selectedDate, "EEE, MMM d");
+  const count = `${eventCount} event${eventCount !== 1 ? "s" : ""}`;
+  const caption = desktop
+    ? eventCount > 0
+      ? `${format(selectedDate, "EEEE, MMMM d")} · ${count}`
+      : format(selectedDate, "EEEE, MMMM d")
+    : showCount
+      ? count
+      : format(selectedDate, "EEE, MMM d");
 
   return (
     <header className="sticky-blur sticky top-0 z-40 bg-background/80 backdrop-blur-lg border-b border-border/50 pt-safe">
@@ -210,8 +221,10 @@ export function Header({
             setShowCount((current) => !current);
           }}
           aria-live="polite"
-          aria-label={`${caption}. Tap to switch between the date and the number of events.`}
-          className="tap-row absolute left-1/2 -translate-x-1/2 justify-center rounded px-2 text-xs font-semibold text-primary"
+          aria-label={
+            desktop ? caption : `${caption}. Tap to switch between the date and the number of events.`
+          }
+          className="tap-row absolute left-1/2 -translate-x-1/2 justify-center rounded px-2 text-xs font-semibold text-primary desk:text-sm"
         >
           {/* Keyed on the text so React remounts the span on every swap, which
               is what restarts the fade — a plain text change would swap the
@@ -232,6 +245,16 @@ export function Header({
           >
             <Search className="h-[20px] w-[20px]" />
           </button>
+          {desktop && onShortcuts && (
+            <button
+              onClick={onShortcuts}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              className="tap rounded-md text-muted-foreground hover:text-foreground"
+            >
+              <Keyboard className="h-[20px] w-[20px]" />
+            </button>
+          )}
           <Suspense
             fallback={
               <span className="tap text-muted-foreground">

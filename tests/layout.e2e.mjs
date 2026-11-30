@@ -96,8 +96,8 @@ for (let attempt = 0; ; attempt += 1) {
 const browser = await chromium.launch({ executablePath: findChromium() });
 
 /** Loads the app at a viewport with preferences pre-seeded, and measures it. */
-async function measure({ width, height, density = "default", textSize = "0", typography = "base" }) {
-  const context = await browser.newContext({ viewport: { width, height } });
+async function measure({ width, height, density = "default", textSize = "0", typography = "base", touch = false }) {
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: touch });
   const page = await context.newPage();
   await page.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
@@ -281,9 +281,13 @@ check("it ships a maskable icon, so Android does not crop the mark off",
 
 // ── responsive columns
 const phone = await measure({ width: 390, height: 844 });
-const laptop = await measure({ width: 1440, height: 900 });
-const desktop = await measure({ width: 1920, height: 1080 });
-const wide = await measure({ width: 2560, height: 1440 });
+// These three are the touch layout at a wide size — an iPad in landscape, say.
+// A wide window with a mouse is the two-pane desktop layout now (a single list
+// column beside a detail pane), which tests/desktop.e2e.mjs covers; what is
+// asserted here is that a wide *touch* screen keeps the stretched grid it had.
+const laptop = await measure({ width: 1440, height: 900, touch: true });
+const desktop = await measure({ width: 1920, height: 1080, touch: true });
+const wide = await measure({ width: 2560, height: 1440, touch: true });
 
 check("a phone keeps one column", phone.columns === 1, `${phone.columns}`);
 check("a laptop gets two", laptop.columns === 2, `${laptop.columns}`);

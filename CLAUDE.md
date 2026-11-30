@@ -61,9 +61,9 @@ through `tail`; a full untruncated dump of all eight suites is thousands of
 tokens of PASS lines nobody reads.
 
 ```
-npm run test          # 416 Vitest units
+npm run test          # Vitest units
 npm run test:all      # typecheck, then units + player, search, layout, preview,
-                      # donate, settings, offline, playlist and map e2e (~5 minutes;
+                      # donate, settings, offline, playlist, map and desktop e2e (~5 minutes;
                       # on the cloud container it can exceed a 10-minute command
                       # limit because offline builds first — run it in the
                       # background, or run offline and playlist on their own)
