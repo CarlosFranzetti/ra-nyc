@@ -30,7 +30,7 @@
  * Every time is RA's listed time. The model of a night is deliberately crude
  * and is written out below as constants so the arithmetic can be read.
  */
-import { normalizeName, searchKey, withinEditDistance } from "../../api/_lib/normalize";
+import { normalizeName, searchKey, withinEditDistance } from "@/lib/nameKeys";
 import type { FavArtist, FavEvent, FavVenue } from "@/lib/favourites";
 import { rideLinks, type RideLinks } from "@/lib/rideLinks";
 import { findPlacedVenue, isRideable, normaliseVenueName, type PlacedVenue } from "@/lib/venueLookup";
