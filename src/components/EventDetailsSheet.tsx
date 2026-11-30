@@ -20,7 +20,10 @@ import {
   DrawerTitle,
 } from "@/components/ui/drawer";
 import { EventThumb } from "@/components/EventThumb";
+import { FavouriteStar } from "@/components/FavouriteStar";
 import { FlyerViewer } from "@/components/FlyerViewer";
+import { useFavourites } from "@/hooks/useFavourites";
+import { eventFavourite } from "@/lib/favourites";
 import { usePrefetchArtist } from "@/hooks/useArtist";
 import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { useEventPreview } from "@/hooks/useEventPreview";
@@ -71,6 +74,7 @@ export function EventDetailsSheet({
   const desktop = useIsDesktop();
   const preview = useEventPreview();
   const playlist = usePlaylistAdd();
+  const favourites = useFavourites();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [blurbExpanded, setBlurbExpanded] = useState(false);
@@ -191,6 +195,17 @@ export function EventDetailsSheet({
             <X className="h-5 w-5" />
           </button>
         </DrawerClose>
+
+        {/* The star, at the flyer's top-left: Close's mirror image, the same 44
+            circle at the same inset. Zero layout cost, and where Photos and
+            Maps put their own "keep this" control. */}
+        <FavouriteStar
+          variant="overlay"
+          name={event.title}
+          on={favourites.has("events", { id: event.id })}
+          onToggle={() => favourites.toggle("events", eventFavourite(event))}
+          className="absolute left-3 top-4 z-20"
+        />
 
         {/* The scroller, not the drawer, owns overflow — min-h-0 is what lets a
             flex child actually shrink and scroll instead of pushing the drawer

@@ -2,7 +2,10 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock, List, LocateFixed, Map as MapIcon, MapPin, Navigation, Store } from "lucide-react";
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
+import { FavouriteStar } from "@/components/FavouriteStar";
 import { LyftMark, UberMark } from "@/components/RideMarks";
+import { useFavourites } from "@/hooks/useFavourites";
+import { venueFavourite } from "@/lib/favourites";
 import { rideLinks } from "@/lib/rideLinks";
 import { findPlacedVenue } from "@/lib/venueLookup";
 import { outbound } from "@/lib/analytics";
@@ -67,7 +70,7 @@ function clock(iso: string): string {
 }
 
 interface Row {
-  id: string; kind: Kind; name: string; lat: number; lng: number; address: string | null;
+  id: string; raId?: string | null; kind: Kind; name: string; lat: number; lng: number; address: string | null;
   hours?: string | null; events: Event[];
   /** False for a point found by name alone: drawn, but never a ride destination. */
   precise: boolean;
@@ -78,6 +81,7 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
   const venuesQ = useQuery({ queryKey: ["places", "venues"], queryFn: () => getJson<PlaceFile<VenueItem>>("/places/venues.json"), enabled: open, staleTime });
   const shopsQ = useQuery({ queryKey: ["places", "shops"], queryFn: () => getJson<PlaceFile<ShopItem>>("/places/shops.json"), enabled: open, staleTime });
 
+  const favourites = useFavourites();
   const [visible, setVisible] = useState(loadVisible);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [view, setView] = useState<"map" | "list">("map");
@@ -139,7 +143,7 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
       const key = `v:${id ?? norm(name)}`;
       if (seen.has(key)) return;
       seen.add(key);
-      out.push({ id: key, kind: t ? "tonight" : "venue", name, lat: v.lat, lng: v.lng, address: v.address, events: t?.events ?? [], precise: v.source !== "name-search" });
+      out.push({ id: key, raId: id, kind: t ? "tonight" : "venue", name, lat: v.lat, lng: v.lng, address: v.address, events: t?.events ?? [], precise: v.source !== "name-search" });
     };
     for (const v of fileVenues ?? []) add(v.id, v.name, v);
     for (const t of tonightVenues.values()) { const v = locate_(t.id, t.name); if (v) add(t.id, t.name, v); }
@@ -251,7 +255,15 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
                 </>
               ) : (
                 <>
-                  <p className="truncate text-sm font-semibold text-venue">{selected.name}</p>
+                  <div className="flex items-center gap-1">
+                    <p className="min-w-0 flex-1 truncate text-sm font-semibold text-venue">{selected.name}</p>
+                    <FavouriteStar
+                      name={selected.name}
+                      on={favourites.has("venues", { id: selected.raId ?? null, name: selected.name })}
+                      onToggle={() => favourites.toggle("venues", venueFavourite({ id: selected.raId ?? null, name: selected.name }))}
+                      className="-my-2 -mr-2"
+                    />
+                  </div>
                   {selected.address && <p className="text-xs text-muted-foreground">{selected.address}</p>}
                   {selected.events.length > 0 ? (
                     <ul className="mt-2 space-y-1">

@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ExternalLink,
-  Headphones,
-  Library,
   Music,
   Pause,
   Play,
@@ -14,25 +12,24 @@ import {
   DrawerContent,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { FavouriteStar } from "@/components/FavouriteStar";
 import { usePlayer } from "@/context/PlayerContext";
 import { useArtist } from "@/hooks/useArtist";
+import { useFavourites } from "@/hooks/useFavourites";
+import { artistFavourite, setFavourite } from "@/lib/favourites";
 import { hostOf, outbound } from "@/lib/analytics";
 import { formatDuration } from "@/lib/formatDuration";
 import { cn } from "@/lib/utils";
 import type { Artist } from "@/types/event";
-import { PROVIDER_LABELS, type SetProvider } from "@/types/artist";
+import { PROVIDER_LABELS } from "@/types/artist";
 
 interface ArtistSheetProps {
   artist: Artist | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** What is underneath, for the words on the way back. Defaults to the event. */
+  from?: "event" | "favourites";
 }
-
-const PROVIDER_ICON: Record<SetProvider, typeof Music> = {
-  soundcloud: Music,
-  mixcloud: Headphones,
-  archive: Library,
-};
 
 /** How many sets the list shows before it needs asking. */
 const COLLAPSED_SETS = 6;
@@ -59,8 +56,10 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
  * with the sheet, which is exactly what stopped playback on dismiss.
  * The only outbound links are the explicit "Elsewhere" rows at the bottom.
  */
-export function ArtistSheet({ artist, open, onOpenChange }: ArtistSheetProps) {
+export function ArtistSheet({ artist, open, onOpenChange, from = "event" }: ArtistSheetProps) {
   const { data, isLoading, error } = useArtist(artist?.id, artist?.name ?? "");
+  const favourites = useFavourites();
+  const back = from === "favourites" ? "favourites" : "event";
   const { playSets, playNext, enqueue, queue, current, toggle, isCurrent, playing } =
     usePlayer();
   // Read inside the auto-start effect without being its dependency: the effect
@@ -133,15 +132,33 @@ export function ArtistSheet({ artist, open, onOpenChange }: ArtistSheetProps) {
         <div className="gutter flex flex-shrink-0 items-center gap-2 border-b border-border/50 pb-3 pt-1">
           <button
             onClick={() => onOpenChange(false)}
-            aria-label="Back to event"
+            aria-label={`Back to ${back}`}
             className="tap-row -ml-1 gap-1 rounded-md pl-1 pr-3 text-sm text-muted-foreground transition-smooth active:scale-95 active:text-foreground"
           >
             <ChevronLeft className="h-5 w-5" />
             Back
           </button>
-          <DrawerTitle className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">
-            {artist?.name ?? "Artist"}
-          </DrawerTitle>
+          <div className="min-w-0 flex-1">
+            <DrawerTitle className="truncate text-base font-semibold text-foreground">
+              {artist?.name ?? "Artist"}
+            </DrawerTitle>
+            {/* Who the resolver worked out this is before it asked anyone for
+                sets: "Lisbon · Basic Moves, Kiosk Radio". Nothing at all when
+                it has no line, rather than a placeholder. */}
+            {data?.dossier?.line && (
+              <p data-dossier-line="" className="truncate text-[0.6875rem] text-muted-foreground">
+                {data.dossier.line}
+              </p>
+            )}
+          </div>
+          {artist && (
+            <FavouriteStar
+              name={artist.name}
+              on={favourites.has("artists", { id: artist.id, name: artist.name })}
+              onToggle={() => favourites.toggle("artists", artistFavourite(artist))}
+              className="-mr-2"
+            />
+          )}
         </div>
 
         <div className="gutter min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain py-4">
@@ -178,7 +195,6 @@ export function ArtistSheet({ artist, open, onOpenChange }: ArtistSheetProps) {
                   <div className="space-y-1.5">
                     {shownSets.map((set, position) => {
                       const live = isCurrent(set.id);
-                      const Icon = PROVIDER_ICON[set.provider];
                       const meta = [
                         PROVIDER_LABELS[set.provider],
                         formatDuration(set.duration),
@@ -239,13 +255,18 @@ export function ArtistSheet({ artist, open, onOpenChange }: ArtistSheetProps) {
                               {meta}
                             </span>
                           </span>
-                          <Icon
-                            className={cn(
-                              "h-3.5 w-3.5 flex-shrink-0",
-                              live ? "text-primary" : "text-muted-foreground/70",
-                            )}
-                          />
                         </button>
+
+                        {/* Where a decorative note glyph used to sit, which read
+                            as a control and was not one. The provider is still
+                            named in the line above; this is the star for the
+                            set, and it stays on the live row too. */}
+                        <FavouriteStar
+                          name={set.title}
+                          on={favourites.has("sets", { provider: set.provider, id: set.id })}
+                          onToggle={() => favourites.toggle("sets", setFavourite(set, artist))}
+                          className="self-center"
+                        />
 
                         {/* Not on the live row: adding what is already playing
                             to the end of the queue is a request nobody makes,
@@ -350,7 +371,7 @@ export function ArtistSheet({ artist, open, onOpenChange }: ArtistSheetProps) {
               )}
 
               <p className="pb-safe px-1 text-[0.6875rem] leading-relaxed text-muted-foreground/60">
-                Swipe down or tap Back to return to the event.
+                Swipe down or tap Back to return to the {back}.
               </p>
             </>
           )}

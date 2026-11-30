@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { MapPin, Navigation, Ticket } from "lucide-react";
 import { Drawer, DrawerContent, DrawerTitle, PanelBack } from "@/components/ui/drawer";
+import { FavouriteStar } from "@/components/FavouriteStar";
 import { useDistance } from "@/hooks/useDistance";
+import { useFavourites } from "@/hooks/useFavourites";
+import { venueFavourite } from "@/lib/favourites";
 import { hostOf, outbound } from "@/lib/analytics";
 import { LyftMark, UberMark } from "@/components/RideMarks";
 import { rideLinks } from "@/lib/rideLinks";
@@ -165,6 +168,7 @@ export function VenueSheet({
     staleTime: 24 * 60 * 60 * 1000,
     retry: 0,
   });
+  const favourites = useFavourites();
   const placesSettled = places.isSuccess || places.isError;
   const placed = venue ? findPlacedVenue(places.data?.items, { id: venueId ?? null, name: venue }) : null;
 
@@ -225,6 +229,14 @@ export function VenueSheet({
           <DrawerTitle className="min-w-0 flex-1 truncate text-base font-semibold text-venue">
             {venue ?? "Venue"}
           </DrawerTitle>
+          {venue && (
+            <FavouriteStar
+              name={venue}
+              on={favourites.has("venues", { id: venueId ?? null, name: venue })}
+              onToggle={() => favourites.toggle("venues", venueFavourite({ id: venueId ?? null, name: venue }))}
+              className="-mr-2"
+            />
+          )}
         </div>
 
         {/* space-y-2.5 rather than 3: the address, the rides and the map are
