@@ -190,8 +190,17 @@ async function handleNavigation(request) {
     const response = await fetch(request);
     // Only the shell is worth keeping; a navigation response *is* the shell,
     // because every route rewrites to index.html.
-    const cache = await caches.open(SHELL_CACHE);
-    cache.put("/index.html", response.clone());
+    //
+    // Only a real one. A 500 or a proxy's error page is also "what the
+    // navigation returned", and storing it would replace the working shell with
+    // an error page that then loads offline, every time, until the next good
+    // visit. So it must be a 2xx and `text/html`; anything else is handed to the
+    // page and not kept.
+    const type = response.headers.get("content-type") ?? "";
+    if (response.ok && type.toLowerCase().includes("text/html")) {
+      const cache = await caches.open(SHELL_CACHE);
+      cache.put("/index.html", response.clone());
+    }
     return response;
   } catch {
     const cached = (await caches.match("/index.html")) ?? (await caches.match("/"));

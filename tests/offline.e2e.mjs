@@ -172,6 +172,8 @@ const payload = (stale, day = TODAY, title = stale ? "Saved Night" : "Live Night
  */
 let apiHits = 0;
 let imageHits = 0;
+/** While set, a page navigation is answered with a 500 error page. */
+let navigationFails = false;
 /** Requests that reached the network, by `date=`. */
 const hitsByDate = new Map();
 const server = createServer((req, res) => {
@@ -196,6 +198,12 @@ const server = createServer((req, res) => {
     imageHits += 1;
     res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
     res.end(PIXEL_PNG);
+    return;
+  }
+
+  if (navigationFails && (req.headers.accept ?? "").includes("text/html")) {
+    res.writeHead(500, { "Content-Type": "text/html" });
+    res.end("<html><body>Server exploded</body></html>");
     return;
   }
 
@@ -241,12 +249,6 @@ const registered = await page.evaluate(async () => {
   return Boolean(reg.active);
 });
 check("a service worker takes control", registered === true);
-{
-  await page.waitForTimeout(500);
-  const names = await page.evaluate(() => caches.keys());
-  check("the old full-size flyer cache (ra-img-v1) is deleted on activate",
-    !names.includes("ra-img-v1") && names.includes("ra-img-v2"), names.join(", "));
-}
 
 // Give the worker a moment to populate its caches from the requests it saw.
 await page.waitForTimeout(1500);
@@ -254,6 +256,8 @@ await page.reload({ waitUntil: "load" });
 await page.waitForSelector("text=Live Night", { timeout: 20000 });
 
 const cacheNames = await page.evaluate(() => caches.keys());
+check("the old full-size flyer cache (ra-img-v1) is deleted on activate, the new one is there",
+  !cacheNames.includes("ra-img-v1") && cacheNames.includes("ra-img-v2"), cacheNames.join(", "));
 check("it keeps separate caches for shell, assets, data and images",
   cacheNames.some((n) => n.startsWith("ra-shell")) &&
     cacheNames.some((n) => n.startsWith("ra-assets")) &&
@@ -348,6 +352,23 @@ check("and the saved copy was updated too", cachedNow);
 // Back to the one-event day for the offline checks below, so what they assert
 // is unchanged by the block above.
 announcedSince = false;
+
+// ── a failed navigation is not kept as the app shell
+navigationFails = true;
+const failedNav = await context.newPage();
+const failedResponse = await failedNav.goto(`${BASE}/?broken-navigation=1`, { waitUntil: "load" });
+await failedNav.waitForTimeout(500);
+await failedNav.close();
+navigationFails = false;
+const shellText = await page.evaluate(async () => {
+  const names = await caches.keys();
+  const shell = names.find((n) => n.startsWith("ra-shell"));
+  const hit = shell ? await (await caches.open(shell)).match("/index.html") : null;
+  return hit ? await hit.text() : null;
+});
+check("a 500 on a navigation is handed to the page but not saved as the app shell",
+  failedResponse?.status() === 500 && shellText !== null && !shellText.includes("Server exploded"),
+  `status ${failedResponse?.status()}, saved shell ${shellText === null ? "missing" : shellText.includes("Server exploded") ? "is the error page" : "intact"}`);
 
 // ── the actual test: no network at all
 await context.setOffline(true);
