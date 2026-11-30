@@ -68,7 +68,13 @@ const VERSION = "v1";
 const SHELL_CACHE = `ra-shell-${VERSION}`;
 const ASSET_CACHE = `ra-assets-${VERSION}`;
 const DATA_CACHE = `ra-data-${VERSION}`;
-const IMG_CACHE = `ra-img-${VERSION}`;
+// Resized flyers (thumbnails, the sheet's hero) and full-size originals are
+// different animals — ~15 KB against ~950 KB — so they live in different caches
+// with different caps. `ra-img-v2` replaced `ra-img-v1`, which held originals
+// only: those were the slow path, up to 300 of them, hundreds of megabytes. The
+// old name is not in the `keep` set below, so `activate` deletes it.
+const IMG_CACHE = "ra-img-v2";
+const FULL_CACHE = "ra-full-v1";
 const HISTORY_CACHE = `ra-history-${VERSION}`;
 
 /** Enough to render the app with no network at all. */
@@ -117,7 +123,13 @@ const HISTORY_AFTER_DAYS = 30;
  * window stays warm for free, by virtue of being what people keep reopening,
  * with no per-entry date bookkeeping required to enforce it.
  */
-const MAX_IMG_ENTRIES = 300;
+const MAX_IMG_ENTRIES = 600;
+
+/**
+ * Full-size originals — only what the full-screen viewer asked for. A handful:
+ * each is about a megabyte, and nobody opens more than a few in a sitting.
+ */
+const MAX_FULL_ENTRIES = 20;
 
 /**
  * RA's flyer CDN. The only cross-origin host this file ever touches — see the
@@ -125,7 +137,21 @@ const MAX_IMG_ENTRIES = 300;
  * proxy fallback, used when this host's hotlink protection blocks a direct
  * browser request) is matched separately, by path, since it's same-origin.
  */
-const IMG_HOSTS = new Set(["images.ra.co"]);
+const IMG_HOSTS = new Set(["images.ra.co", "imgproxy.ra.co"]);
+
+/**
+ * Which flyer cache a request belongs to. RA's resizer and `/api/image` with a
+ * `w` are resized; everything else (the original on RA's CDN, `/api/image`
+ * with no `w`) is full size. A flyer at a width is one URL (see
+ * `src/lib/images.ts`), so the cache key is stable.
+ */
+function imageCacheFor(request) {
+  const url = new URL(request.url);
+  const resized = url.hostname === "imgproxy.ra.co" || url.searchParams.has("w");
+  return resized
+    ? { name: IMG_CACHE, max: MAX_IMG_ENTRIES }
+    : { name: FULL_CACHE, max: MAX_FULL_ENTRIES };
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -140,7 +166,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  const keep = new Set([SHELL_CACHE, ASSET_CACHE, DATA_CACHE, IMG_CACHE, HISTORY_CACHE]);
+  const keep = new Set([SHELL_CACHE, ASSET_CACHE, DATA_CACHE, IMG_CACHE, FULL_CACHE, HISTORY_CACHE]);
   event.waitUntil(
     caches
       .keys()
@@ -459,7 +485,8 @@ async function handleHistory(request, close = () => {}) {
  * re-insert raced the worker going idle, which on a cold phone is a coin toss.
  */
 async function handleImage(request, close = () => {}) {
-  const cache = await caches.open(IMG_CACHE);
+  const { name, max } = imageCacheFor(request);
+  const cache = await caches.open(name);
   const cached = await cache.match(request);
   if (cached) {
     const keep = cached.clone();
@@ -483,7 +510,7 @@ async function handleImage(request, close = () => {}) {
     const cacheable = response.type === "opaque" || response.ok;
     if (cacheable) {
       await cache.put(request, response.clone());
-      void trim(IMG_CACHE, MAX_IMG_ENTRIES);
+      void trim(name, max);
     }
     return response;
   } catch {
