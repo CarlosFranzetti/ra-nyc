@@ -1158,7 +1158,7 @@ check("and does not move type",
   // 2. Offline: a paused query raises no error, so it must not be paused.
   mode = "abort";
   await ctx.setOffline(true);
-  await rail(2).click();
+  await rail(5).click();
   await p.waitForSelector("text=You're offline", { timeout: 8000 }).catch(() => undefined);
   const off = await state();
   check("offline, a day that cannot be loaded replaces the old list with a notice naming it",
@@ -1175,7 +1175,7 @@ check("and does not move type",
 
   // 3. A server error, online.
   mode = "500";
-  await rail(3).click();
+  await rail(8).click();
   await p.waitForSelector("text=Failed to load events", { timeout: 8000 }).catch(() => undefined);
   const err = await state();
   check("a 500 replaces the list with the error state, naming the day",

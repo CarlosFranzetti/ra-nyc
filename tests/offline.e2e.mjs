@@ -431,6 +431,23 @@ check("the app loads and shows listings with no network at all", rendered);
 const shellVisible = await offlinePage.locator(".logo-mark").count();
 check("the shell renders offline, not a browser error page", shellVisible > 0);
 
+// A night the worker never saved, tapped with the network cut. The worker
+// answers with an empty `stale` day, and the query used to be paused offline
+// before it ever asked, so the previous night stayed on screen under the new
+// date. It must say so instead, naming the day, with no other day's listing.
+await offlinePage.locator('[aria-label^="Today"]').locator("xpath=following-sibling::button[5]").click();
+await offlinePage.waitForSelector("text=You're offline", { timeout: 8000 }).catch(() => undefined);
+const unsaved = await offlinePage.evaluate(() => ({
+  text: document.querySelector("main")?.innerText ?? "",
+  header: document.querySelector("header")?.innerText ?? "",
+}));
+check("offline, a night that was never saved says so instead of showing another night's list",
+  /offline/i.test(unsaved.text) && !unsaved.text.includes("Live Night") && !/\d+ events?/.test(unsaved.header),
+  unsaved.text.replace(/\n/g, " | ").slice(0, 120));
+await offlinePage.locator('[aria-label^="Today"]').click();
+check("and going back to the saved night shows it again",
+  await offlinePage.waitForSelector("text=Live Night", { timeout: 8000 }).then(() => true).catch(() => false));
+
 // The cache-first point of `ra-img-v2`: with the network cut entirely, the
 // same proxied request still resolves from the worker's cache rather than
 // failing — this is what "feels instant" cashes out to.
