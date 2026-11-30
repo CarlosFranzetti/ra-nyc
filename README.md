@@ -39,6 +39,12 @@ Live at **https://ra-nyc.vercel.app**
 - **Choose how it looks.** Seven colour themes, five typefaces (one of them
   changes with the hour of the night), three layout densities and six text
   sizes. Your choices stay on your phone.
+- **Pick up where you left off.** Close the app in the middle of a set and it
+  is there when you come back, paused at the same place.
+- **Use it on a big screen.** With a mouse and a wide window the list stays on
+  the left and the event, DJ or venue opens in a pane on the right. J/K or the
+  arrow keys move through the night, Enter opens, `/` searches, Space plays or
+  pauses, and `?` lists the rest.
 - **Use it offline.** Days you have opened still load without a signal. If RA
   cannot be reached, listings come from the saved index, labelled *Saved listings*.
 - **Add it to your Home Screen.** Installed, it runs without browser controls.
@@ -94,6 +100,7 @@ npm run test:settings    # Playwright: the text-size slider.
 npm run test:offline     # Playwright: the service worker, against a production build.
 npm run test:playlist    # Playwright: the playlist and queue.
 npm run test:map         # Playwright: the map.
+npm run test:desktop     # Playwright: the desktop layout and keyboard.
 npm run test:all         # Typecheck, then all of the above except test:live.
 ```
 
