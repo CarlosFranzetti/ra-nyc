@@ -144,6 +144,8 @@ export function DatePicker({ selectedDate, onDateChange }: DatePickerProps) {
             key={date.toISOString()}
             data-selected={isSelected}
             onClick={() => onDateChange(date)}
+            onPointerDown={() => handlePrefetch(date)}
+            onFocus={() => handlePrefetch(date)}
             onTouchStart={() => handlePrefetch(date)}
             onMouseEnter={() => handlePrefetch(date)}
             aria-pressed={isSelected}
