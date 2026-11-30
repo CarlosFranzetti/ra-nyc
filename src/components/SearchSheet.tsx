@@ -626,7 +626,7 @@ export function SearchSheet({
                   </p>
                 )}
               </div>
-              {further && <FurtherBack days={further} loading={busy} onPress={() => setBack(further)} />}
+              {further && <FurtherBack days={further} loading={busy && back !== DEFAULT_BACK} onPress={() => setBack(further)} />}
               {recent.filter((term) => term !== answeredFor).length > 0 &&
                 recentBlock("Recent searches", answeredFor)}
             </div>
@@ -699,7 +699,7 @@ export function SearchSheet({
 
           {/* Only when there is more to reach, and only ever on a press. */}
           {enabled && hasResults && further && (
-            <FurtherBack days={further} loading={busy} onPress={() => setBack(further)} />
+            <FurtherBack days={further} loading={busy && back !== DEFAULT_BACK} onPress={() => setBack(further)} />
           )}
 
           {/* Only shown when the answer really is partial. Once the index
