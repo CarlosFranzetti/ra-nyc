@@ -30,10 +30,25 @@ interface PlacesFile {
   items: (PlacedVenue & { id: string | null })[];
 }
 
+/**
+ * Long enough for a slow phone, short enough that a request that hangs does not
+ * hold the sheet: the geocoder lookup waits for this to settle, and with no
+ * limit a stalled 90 KB file meant grey bars for as long as the phone cared to
+ * wait, where before there was one request.
+ */
+const PLACES_TIMEOUT_MS = 4_000;
+
 async function fetchPlaces(): Promise<PlacesFile> {
-  const res = await fetch("/places/venues.json");
-  if (!res.ok) throw new Error(`/places/venues.json: ${res.status}`);
-  return (await res.json()) as PlacesFile;
+  // AbortSignal.timeout is missing on older iPhones; this is the same thing.
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), PLACES_TIMEOUT_MS);
+  try {
+    const res = await fetch("/places/venues.json", { signal: controller.signal });
+    if (!res.ok) throw new Error(`/places/venues.json: ${res.status}`);
+    return (await res.json()) as PlacesFile;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /** A venue from the file, in the shape the endpoint answers in. */
@@ -60,7 +75,7 @@ interface VenueSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Opens the full map centred on this venue. Offered only once it is located. */
-  onSeeOnMap?: (venue: { id: string | null; name: string; lat: number; lng: number; address: string | null }) => void;
+  onSeeOnMap?: (venue: { id: string | null; name: string; lat: number; lng: number; address: string | null; source?: string }) => void;
 }
 
 /**
@@ -354,7 +369,7 @@ export function VenueSheet({
             <button
               type="button"
               data-testid="see-on-map"
-              onClick={() => onSeeOnMap({ id: venueId ?? null, name: data!.name, lat: data!.lat!, lng: data!.lon!, address: data!.address })}
+              onClick={() => onSeeOnMap({ id: venueId ?? null, name: data!.name, lat: data!.lat!, lng: data!.lon!, address: data!.address, source: data!.confidence === "name" ? "name-search" : undefined })}
               className="press flex min-h-[44px] w-full items-center justify-center gap-1.5 text-xs text-muted-foreground"
             >
               <MapPin className="h-3.5 w-3.5" />

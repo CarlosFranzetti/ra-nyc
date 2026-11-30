@@ -4,6 +4,7 @@ import { Clock, List, LocateFixed, Map as MapIcon, MapPin, Navigation, Store } f
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { LyftMark, UberMark } from "@/components/RideMarks";
 import { rideLinks } from "@/lib/rideLinks";
+import { findPlacedVenue } from "@/lib/venueLookup";
 import { outbound } from "@/lib/analytics";
 import { cn } from "@/lib/utils";
 import type { Event } from "@/types/event";
@@ -17,7 +18,13 @@ interface VenueItem { id: string | null; name: string; lat: number; lng: number;
 interface ShopItem { osm: string; name: string; lat: number; lng: number; address: string | null; hours: string | null; website?: string | null }
 interface PlaceFile<T> { source: string; licence: string; fetched: string; items: T[] }
 
-export interface MapFocus { id: string | null; name: string; lat: number; lng: number; address: string | null }
+/**
+ * The venue the map was opened on. `source` travels with it: a focus that says
+ * nothing about how its point was found used to be taken as verified, so the
+ * venue sheet would refuse to send a car to a guessed pin and the map, one tap
+ * later, sent it.
+ */
+export interface MapFocus { id: string | null; name: string; lat: number; lng: number; address: string | null; source?: string }
 
 type Kind = MapPlace["kind"];
 const LEGEND_KEY = "ra-map-layers";
@@ -95,10 +102,11 @@ export function MapSheet({ open, onOpenChange, tonight, onShowEvent, focus }: Pr
   }, [tonight]);
 
   const fileVenues = venuesQ.data?.items;
-  const byId = useMemo(() => new Map((fileVenues ?? []).filter((v) => v.id).map((v) => [v.id!, v])), [fileVenues]);
-  const byName = useMemo(() => new Map((fileVenues ?? []).map((v) => [norm(v.name), v])), [fileVenues]);
+  // The same lookup the venue sheet uses. This was a Map keyed by name, which
+  // keeps only the last of two venues that share one (five names in the file
+  // do), so a venue with an id the file lacks was drawn on its namesake's point.
   const locate_ = (id: string | null, name: string): VenueItem | undefined =>
-    (id ? byId.get(id) : undefined) ?? byName.get(norm(name)) ?? placed[`${id ?? ""}|${norm(name)}`];
+    findPlacedVenue(fileVenues, { id, name }) ?? placed[`${id ?? ""}|${norm(name)}`];
 
   // Place, one at a time and at most MAX_ON_DEMAND per open, whatever is on
   // tonight's bill that the file does not know.

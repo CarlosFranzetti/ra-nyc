@@ -87,6 +87,7 @@ for (let attempt = 0; ; attempt += 1) {
 const browser = await chromium.launch({ executablePath: findChromium() });
 let tileRequests = 0;
 let venueCalls = [];
+let guessed = false;
 async function newPage(eventsBody) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
@@ -97,7 +98,9 @@ async function newPage(eventsBody) {
   await page.route("**/api/venue*", (r) => {
     const name = new URL(r.request().url()).searchParams.get("name");
     venueCalls.push(name);
-    return r.fulfill({ contentType: "application/json", body: JSON.stringify({ name, lat: 40.7305, lon: -73.9500, label: name, address: "1 Newcomer Way, Brooklyn", addressSource: "geocoder", mapsUrl: "https://maps.apple.com/" }) });
+    // `guessed` makes the geocoder answer the way it does for a venue it could
+    // only find by name: a point good enough to draw and not to drive to.
+    return r.fulfill({ contentType: "application/json", body: JSON.stringify({ name, lat: 40.7305, lon: -73.9500, label: name, address: "1 Newcomer Way, Brooklyn", addressSource: "geocoder", mapsUrl: "https://maps.apple.com/", confidence: guessed ? "name" : "address" }) });
   });
   await page.route("**tile.openstreetmap.org/**", (r) => {
     tileRequests += 1;
@@ -224,6 +227,52 @@ await page.waitForSelector('[data-testid="map-canvas"]');
 await page.waitForTimeout(700);
 const bottom = await page.locator('[data-testid="map-canvas"]').evaluate((el) => el.getBoundingClientRect().bottom);
 check("sheet stops above a 72px player bar", bottom <= 844 - 72 + 1, `bottom=${Math.round(bottom)}`);
+
+/* ---- a guessed point is never a ride destination, by either door ---- */
+{
+  guessed = true;
+  const { ctx, page: p2 } = await newPage(EVENTS);
+  await p2.goto(BASE, { waitUntil: "domcontentloaded" });
+  await p2.waitForSelector("text=Stub Night Five", { timeout: 20000 });
+  await p2.waitForTimeout(700);
+  await p2.locator("text=Stub Night Five").first().click();
+  await p2.locator('[role="dialog"] button:has-text("Stub Newcomer")').first().click();
+  await p2.waitForSelector('[data-testid="see-on-map"]', { timeout: 10000 });
+  const rides = (sel) => p2.locator(sel).evaluateAll((as) => as.map((a) => a.href).filter((h) => /uber|lyft/.test(h)));
+  const fromSheet = await rides('[role="dialog"] a');
+  check("a venue found only by name: the venue sheet's ride links carry no coordinates",
+    fromSheet.length === 2 && fromSheet.every((h) => !/latitude/.test(h)), fromSheet.join(" ").slice(0, 160));
+  await p2.locator('[data-testid="see-on-map"]').click();
+  await p2.waitForSelector('[data-testid="place-card"]', { timeout: 10000 });
+  await p2.waitForTimeout(600);
+  const fromMap = await rides('[data-testid="place-card"] a');
+  // The sheet refused and the map, one tap later, sent the car anyway: the
+  // focus it was handed said nothing about how the point was found.
+  check("...and neither do the map card's, after See on the map",
+    fromMap.length === 2 && fromMap.every((h) => !/latitude/.test(h)), fromMap.join(" ").slice(0, 160));
+  await ctx.close();
+  guessed = false;
+}
+
+/* ---- the venues file hangs: the sheet still asks the geocoder ---- */
+{
+  const { ctx, page: p3 } = await newPage(EVENTS);
+  await p3.unroute("**/places/venues.json");
+  await p3.route("**/places/venues.json", () => { /* never answers */ });
+  const before = venueCalls.length;
+  await p3.goto(BASE, { waitUntil: "domcontentloaded" });
+  await p3.waitForSelector("text=Stub Night Five", { timeout: 20000 });
+  await p3.waitForTimeout(700);
+  await p3.locator("text=Stub Night Five").first().click();
+  await p3.locator('[role="dialog"] button:has-text("Stub Newcomer")').first().click();
+  // The file's own limit is four seconds; the lookup must follow it.
+  await p3.waitForSelector('[role="img"][aria-label*="Map of"] img, [data-testid="see-on-map"]', { timeout: 9000 }).catch(() => {});
+  check("a venues file that never answers does not hold the venue sheet: the geocoder is asked",
+    venueCalls.length > before, `${venueCalls.length - before} lookups`);
+  check("...and the sheet is not left on its skeleton",
+    (await p3.locator('[role="dialog"] .skeleton-glow').count()) === 0);
+  await ctx.close();
+}
 
 await browser.close();
 shutdown();
