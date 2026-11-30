@@ -5,6 +5,7 @@ import {
   searchRAEvents,
   type RAEvent,
 } from "./_lib/ra.js";
+import { cacheTerm } from "./_lib/normalize.js";
 import { unknownParamsError } from "./_lib/params.js";
 import { clientIp, rateLimit, rateLimitHeaders } from "./_lib/rateLimit.js";
 
@@ -78,7 +79,7 @@ export default async function handler(
     const url = new URL(req.url ?? "/", "http://localhost");
     const unknown = unknownParamsError(url.searchParams, ["q"]);
     if (unknown) return send(res, 400, unknown);
-    const q = url.searchParams.get("q")?.trim() ?? "";
+    const q = cacheTerm(url.searchParams.get("q") ?? "");
 
     if (q.length < MIN_TERM) {
       return send(res, 400, {

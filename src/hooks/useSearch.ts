@@ -26,13 +26,24 @@ const DEBOUNCE_MS = 350;
 
 const STALE_TIME = 10 * 60 * 1000;
 
+/**
+ * The request carries the term lowercased with whitespace collapsed, so
+ * "Theo Parrish" and "theo  parrish" are one edge-cache entry rather than two
+ * trips to RA. The server applies the same rule (`cacheTerm`).
+ */
+export function requestTerm(term: string): string {
+  return term.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 async function fetchSearch(q: string, signal?: AbortSignal): Promise<SearchResponse> {
-  const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`, { signal });
+  const res = await fetch(`/api/search?q=${encodeURIComponent(requestTerm(q))}`, { signal });
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? "Search failed");
   }
-  return (await res.json()) as SearchResponse;
+  // `q` is what the person typed, not the folded copy the server echoes, so the
+  // recent-searches list keeps their capitals.
+  return { ...((await res.json()) as SearchResponse), q };
 }
 
 /** Holds back a fast-changing value until it settles. */

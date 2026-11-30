@@ -12,10 +12,12 @@
 
 import {
   cacheEvents,
+  indexStatus,
   olderCoverage,
   recentCachedEvents,
   searchCachedEvents,
   searchOlderCachedEvents,
+  type IndexStatus,
 } from "./eventCache.js";
 import { normalizeName, searchKey, withinEditDistance } from "./normalize.js";
 import { expandTerm } from "./vocab.js";
@@ -766,7 +768,50 @@ async function collectDays(
 }
 
 /**
+ * Live requests are made only this many days ahead once the index covers the
+ * window. Past that, and for the whole past, the index answers.
+ */
+export const SEARCH_LIVE_DAYS = 7;
+
+/** Days of the window the index may lack and still be called covered. */
+const COVERAGE_GAP_DAYS = 8;
+/** How far short of either end of the window the index may stop. */
+const COVERAGE_EDGE_DAYS = 3;
+
+/**
+ * Whether the durable index can stand in for the live fan-out.
+ *
+ * Not "every day has rows": a day RA lists nothing for never gets a row, and
+ * production sits at 160 of 166 with the backfill running daily, so a strict
+ * rule would never fire. Covered means the table exists, at most
+ * `COVERAGE_GAP_DAYS` days are missing, and the indexed range reaches within
+ * `COVERAGE_EDGE_DAYS` of both ends of the window. No database, an unreachable
+ * one, or a missing table is never covered.
+ */
+export function indexCoversWindow(
+  status: IndexStatus,
+  today: string,
+  behindDays: number = SEARCH_BEHIND_DAYS,
+  aheadDays: number = SEARCH_AHEAD_DAYS,
+): boolean {
+  if (!status.reachable || !status.tables.event_cache) return false;
+  if (!status.oldest || !status.newest) return false;
+  const window = behindDays + aheadDays + 1;
+  if (status.daysCovered < window - COVERAGE_GAP_DAYS) return false;
+  return (
+    status.oldest <= shiftDay(today, -behindDays + COVERAGE_EDGE_DAYS) &&
+    status.newest >= shiftDay(today, aheadDays - COVERAGE_EDGE_DAYS)
+  );
+}
+
+/**
  * Events matching a term, upcoming first and then past.
+ *
+ * Live requests: a cold search used to make at least 20 to RA (3 ahead + 10
+ * single days + 3+2+1+1 sampled pages, more for any day over one page). When
+ * `indexCoversWindow` says the index holds the window it makes 3, for the next
+ * `SEARCH_LIVE_DAYS` days only, and the index answers the rest. With no
+ * database, or an index that does not cover the window, it is the old 20+.
  *
  * Three sources, unioned:
  *
@@ -819,17 +864,36 @@ export async function searchRAEvents(options: {
   // last week was never fetched, which is the opposite of "when did they last
   // play". So the backward direction is split into consecutive sub-windows and
   // the nearest one is fetched first.
+  // A status check that fails is "not covered": the live path is the safe one.
+  const covered = await (async () => {
+    try {
+      return indexCoversWindow(
+        await indexStatus({
+          areaId,
+          behindDays: SEARCH_BEHIND_DAYS,
+          aheadDays: SEARCH_AHEAD_DAYS,
+          today,
+        }),
+        today,
+      );
+    } catch {
+      return false;
+    }
+  })();
+
   const [ahead, behind, cached, olderStats] = await Promise.all([
     collect(
       Array.from({ length: SEARCH_PAGES }, (_, i) => ({
         from: today,
-        to: shiftDate(SEARCH_AHEAD_DAYS),
+        to: shiftDate(covered ? SEARCH_LIVE_DAYS : SEARCH_AHEAD_DAYS),
         page: i + 1,
       })),
       areaId,
       options.signal,
     ),
-    Promise.all([
+    covered
+      ? Promise.resolve({ events: [] as RAEvent[], full: false })
+      : Promise.all([
       // One request per day for the recent past: exact, not estimated.
       collectDays(
         Array.from({ length: PAST_DAYS_EXACT }, (_, i) => shiftDate(-(i + 1))),
