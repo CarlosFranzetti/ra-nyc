@@ -710,6 +710,307 @@ check("the map's source is credited",
 // CARTO's keyless tiles turned into a watermark; nothing here may ask for one.
 check("no tile is requested from CARTO", cartoRequests === 0, `${cartoRequests} requests`);
 
+// ---------------------------------------------------------------------------
+// The search screen, round four: keeps its results while the next load, one
+// clear control, close matches under a divider, DJ and venue rows, "Search
+// further back" only on a press, and a no-results state that helps.
+//
+// Run twice, on the phone and on the desktop card, from a fresh context each
+// time so neither inherits the other's recent searches or cache. Everything
+// outside is stubbed.
+// ---------------------------------------------------------------------------
+const SHOTS = process.env.SHOTS;
+const evA = (id, title, date, venue, artists) => ({
+  ...ev(id, title, date, venue, []),
+  artists: artists.map(([aid, name]) => ({ id: aid, name })),
+});
+const R = (back, next) => ({ back, more: next !== null, next });
+
+function answer(q, back) {
+  const range = (b, n) => ({ range: R(b, n), truncated: false });
+  if (q === "ta") return { q, ...range(30, 120), upcoming: [ev("s1", "Tama Sumo Night", FUTURE, "Nowadays", ["Tama"])], past: [] };
+  if (q === "tam") return { q, ...range(30, 120), upcoming: [ev("s2", "Tam Tam Reunion", FUTURE, "Nowadays", ["Tama"])], past: [] };
+  if (q === "theo") {
+    return {
+      q,
+      ...range(30, 120),
+      upcoming: [
+        evA("t1", "Theo Parrish All Day", FUTURE, "Nowadays", [["900", "Theo Parrish"]]),
+        evA("t2", "Presented by Theo Parrish", FUTURE, "Nowadays", [["900", "Theo Parrish"], ["5", "Someone"]]),
+        evA("t4", "Paris Cafe NYE27", FUTURE, "Paris Cafe", []),
+      ],
+      past: [evA("t3", "A Quiet Night", PAST, "Theo's Room", [["901", "Theo Parrish"]])],
+    };
+  }
+  if (q === "thoe parish") {
+    return {
+      q,
+      ...range(30, 120),
+      upcoming: [evA("f1", "Paris Cafe NYE27", FUTURE, "Paris Cafe", [])],
+      past: [evA("f2", "Theo Parrish All Day", PAST, "Nowadays", [["900", "Theo Parrish"]])],
+    };
+  }
+  if (q === "backme") {
+    const old = ev("b1", "Old Night Thirty", PAST, "Nowadays", ["Backme"]);
+    return back === 120
+      ? { q, ...range(120, 210), upcoming: [], past: [old, ev("b2", "Older Night Backme 120", PAST, "Nowadays", ["Backme"])] }
+      : { q, ...range(30, 120), upcoming: [], past: [old] };
+  }
+  return { q, ...range(back, back === 30 ? 120 : 210), upcoming: [], past: [] };
+}
+
+for (const [label, contextOptions] of [
+  ["phone", { ...devices["iPhone 13"], hasTouch: true, isMobile: true }],
+  ["desktop", { viewport: { width: 1440, height: 900 } }],
+]) {
+  const ctx = await browser.newContext(contextOptions);
+  const p = await ctx.newPage();
+  const tag = (name) => `${name} (${label})`;
+  const log = [];
+  const held = [];
+  let gate = false;
+  await p.route("**/va.vercel-scripts.com/**", (route) => route.abort());
+  await p.route("**/_vercel/insights/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
+  await p.route("**/api/artist*", (route) => route.abort());
+  await p.route("**/api/events*", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ date: TODAY, events: [ev("d1", "Tonight Only", TODAY, "Jupiter Disco", ["Someone"])], count: 1 }),
+    }),
+  );
+  await p.route("**/places/venues.json", (route) =>
+    route.fulfill({ contentType: "application/json", body: JSON.stringify({ source: "stub", licence: "ODbL", fetched: "2026-11-30", items: [] }) }),
+  );
+  await p.route("**/api/venue*", (route) =>
+    route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ name: "Theo's Room", lat: 40.71, lon: -73.92, label: "x", address: "1 Test St", addressSource: "geocoder", mapsUrl: "https://maps.apple.com/?q=x" }),
+    }),
+  );
+  await p.route("**/api/search*", async (route) => {
+    const url = new URL(route.request().url());
+    const q = url.searchParams.get("q") ?? "";
+    const back = Number(url.searchParams.get("back") ?? 30);
+    log.push({ q, back: url.searchParams.get("back") });
+    // Held until released, so the screen can be looked at mid-flight.
+    if (gate && (q === "ta" || q === "tam")) await new Promise((r) => held.push(r));
+    route.fulfill({ contentType: "application/json", body: JSON.stringify(answer(q, back)) }).catch(() => undefined);
+  });
+  const release = () => held.splice(0).forEach((fn) => fn());
+  const shot = (name) => (SHOTS ? p.screenshot({ path: join(SHOTS, `${label}-${name}.png`) }) : Promise.resolve());
+
+  await p.goto(BASE, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector("text=Tonight Only", { timeout: 20000 });
+  await p.waitForTimeout(900);
+  const dialog = p.locator('[role="dialog"][aria-label="Search events"]');
+  const field = p.locator('input[aria-label="Search events"]');
+  const openSearch = async () => {
+    await p.locator('button[aria-label="Search events"]').first().click();
+    await field.waitFor({ timeout: 8000 });
+  };
+  const opacityOf = (selector) =>
+    p.evaluate((s) => {
+      const node = document.querySelector(s);
+      return node ? parseFloat(getComputedStyle(node).opacity) : null;
+    }, selector);
+  await openSearch();
+
+  // 1. The first search of a visit: tonight's list must not vanish to a void.
+  gate = true;
+  await field.fill("ta");
+  await p.waitForTimeout(800);
+  check(tag("the first search keeps tonight's list on screen, dimmed, instead of emptying the panel"),
+    (await dialog.locator("text=Tonight Only").count()) === 1 && (await opacityOf('[role="dialog"] [aria-busy="true"]')) < 0.9);
+  check(tag("and shows that a search is out"), (await p.locator("[data-search-progress]").count()) === 1);
+  release();
+  await p.waitForSelector("text=Tama Sumo Night", { timeout: 8000 });
+
+  // 2. A second search while the first answer is on screen.
+  await field.fill("tam");
+  await p.waitForTimeout(800);
+  check(tag("results stay visible while the next ones load"),
+    (await dialog.locator("text=Tama Sumo Night").count()) === 1);
+  check(tag("dimmed, and not tappable as if they were the new ones"),
+    (await opacityOf("[data-search-results]")) < 0.9 &&
+      (await p.evaluate(() => getComputedStyle(document.querySelector("[data-search-results]")).pointerEvents)) === "none");
+  check(tag("with a progress indicator"), (await p.locator("[data-search-progress]").count()) === 1);
+  await shot("results-loading");
+  release();
+  await p.waitForSelector("text=Tam Tam Reunion", { timeout: 8000 });
+  await p.waitForFunction(() => document.querySelectorAll("[data-search-progress]").length === 0);
+  await p.waitForFunction(() => parseFloat(getComputedStyle(document.querySelector("[data-search-results]")).opacity) === 1, null, { timeout: 3000 }).catch(() => undefined);
+  check(tag("the new results replace them at full strength"), (await opacityOf("[data-search-results]")) === 1);
+  gate = false;
+
+  // 3. One clear control.
+  const clears = p.locator('button[aria-label="Clear search"]');
+  // `getComputedStyle(el, "::-webkit-search-cancel-button")` reports the input's
+  // own style in Chromium, so it cannot tell. What can be asserted is that the
+  // rule hiding the browser's button exists and is carried by this field's
+  // class; the rendered result is looked at in the screenshots.
+  const nativeHidden = await field.evaluate((el) => {
+    for (const sheet of document.styleSheets) {
+      try {
+        for (const rule of sheet.cssRules) {
+          if (!rule.selectorText?.includes("::-webkit-search-cancel-button")) continue;
+          const bare = rule.selectorText.replace("::-webkit-search-cancel-button", "");
+          if (rule.style.display === "none" && el.matches(bare)) return true;
+        }
+      } catch {
+        /* a cross-origin sheet */
+      }
+    }
+    return false;
+  });
+  check(tag("exactly one clear control: ours, with the browser's own switched off"),
+    (await clears.count()) === 1 && nativeHidden, `rule present: ${nativeHidden}`);
+  const clearBox = await clears.boundingBox();
+  check(tag("and it is 44px to hit"), clearBox !== null && clearBox.width >= 44 && clearBox.height >= 44,
+    clearBox ? `${clearBox.width}x${clearBox.height}` : "none");
+
+  // 4. Close matches, DJ and venue rows.
+  await field.fill("theo");
+  await p.waitForSelector("text=Theo Parrish All Day", { timeout: 8000 });
+  const order = await p.evaluate(() => {
+    const close = document.querySelector("[data-close-matches]");
+    const exact = [...document.querySelectorAll('[role="dialog"] article')].filter((a) => !close?.contains(a));
+    const exactTitles = exact.map((a) => a.innerText);
+    const closeTitles = close ? [...close.querySelectorAll("article")].map((a) => a.innerText) : [];
+    const lastExact = exact.at(-1);
+    return {
+      exactTitles,
+      closeTitles,
+      after: close && lastExact ? Boolean(lastExact.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING) : null,
+      heading: close?.querySelector("h3")?.textContent ?? null,
+    };
+  });
+  check(tag("a result that matched only by forgiving the spelling sits under a Close matches divider"),
+    order.closeTitles.length === 1 && order.closeTitles[0].includes("Paris Cafe") && /Close matches/.test(order.heading ?? ""),
+    JSON.stringify(order.closeTitles));
+  check(tag("and the exact results are above it, none of them marked as close"),
+    order.after === true && order.exactTitles.length === 3 && order.exactTitles.every((t) => /Theo/.test(t)),
+    JSON.stringify(order.exactTitles));
+
+  const djs = await p.locator('[data-entity="DJ"]').allInnerTexts();
+  const venues = await p.locator('[data-entity="Venue"]').allInnerTexts();
+  check(tag("DJ rows appear above the events, ranked by how many results they are in, one per id"),
+    djs.length === 2 && djs[0].includes("Theo Parrish") && djs[0].includes("2 results") && djs[1].includes("1 result"),
+    JSON.stringify(djs));
+  check(tag("a venue the query names gets a row"),
+    venues.length === 1 && venues[0].includes("Theo's Room"), JSON.stringify(venues));
+  const rowsAbove = await p.evaluate(() => {
+    const row = document.querySelector("[data-entity]");
+    const card = document.querySelector('[role="dialog"] article');
+    return Boolean(row && card && row.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  check(tag("and they come before the first event"), rowsAbove);
+  const rowBox = await p.locator('[data-entity="DJ"]').first().boundingBox();
+  check(tag("each row is at least 44px tall"), rowBox !== null && rowBox.height >= 44, rowBox ? String(rowBox.height) : "none");
+  const calls = log.length;
+  await shot("entities-and-close-matches");
+  await p.locator('[data-close-matches]').scrollIntoViewIfNeeded();
+  await shot("close-matches");
+  await p.evaluate(() => document.querySelector('[role="dialog"] .overflow-y-auto')?.scrollTo({ top: 0 }));
+
+  // Keyboard: arrow from the field into the results.
+  await field.focus();
+  await p.keyboard.press("ArrowDown");
+  const focusedKind = await p.evaluate(() => document.activeElement?.getAttribute("data-entity") ?? null);
+  check(tag("ArrowDown from the field lands on the first result row"), focusedKind === "DJ", String(focusedKind));
+  await p.keyboard.press("ArrowUp");
+  check(tag("and ArrowUp from there returns to the field"),
+    await p.evaluate(() => document.activeElement?.tagName === "INPUT"));
+
+  // Tapping a DJ opens the artist sheet.
+  await p.locator('[data-entity="DJ"]').first().click();
+  await p.waitForFunction(() => !document.querySelector('[role="dialog"][aria-label="Search events"]'), null, { timeout: 8000 });
+  await p.waitForTimeout(600);
+  const artistOpen = await p.evaluate(() =>
+    [...document.querySelectorAll('[role="dialog"], [data-desk-pane]')].some((d) => d.innerText.includes("Theo Parrish")),
+  );
+  check(tag("tapping a DJ row opens that DJ's sheet"), artistOpen);
+  check(tag("without a request for the row itself"), log.length === calls, `${log.length - calls} more search requests`);
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(600);
+
+  // Back in search the results are still there; tap the venue.
+  await openSearch();
+  check(tag("reopening search lands back on the same results"), (await p.locator("text=Theo Parrish All Day").count()) > 0);
+  await p.locator('[data-entity="Venue"]').first().click();
+  await p.waitForFunction(() => !document.querySelector('[role="dialog"][aria-label="Search events"]'), null, { timeout: 8000 });
+  await p.waitForTimeout(700);
+  const venueOpen = await p.evaluate(() =>
+    [...document.querySelectorAll('[role="dialog"], [data-desk-pane]')].some((d) => d.innerText.includes("Theo's Room") && !d.innerText.includes("Close matches")),
+  );
+  check(tag("tapping a venue row opens that venue's sheet"), venueOpen);
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(600);
+  await openSearch();
+
+  // A typo: the DJ it was reaching for is offered, the results are all "close".
+  await field.fill("thoe parish");
+  await p.waitForFunction(() => document.querySelectorAll('[role="dialog"] article').length === 2, null, { timeout: 8000 });
+  const typo = await p.evaluate(() => ({
+    close: document.querySelectorAll("[data-close-matches] article").length,
+    all: document.querySelectorAll('[role="dialog"] article').length,
+    dj: [...document.querySelectorAll('[data-entity="DJ"]')].map((n) => n.innerText),
+  }));
+  check(tag("a query that matched nothing exactly puts every result under Close matches"),
+    typo.close === 2 && typo.all === 2, JSON.stringify(typo));
+  check(tag("and still offers the DJ it was reaching for"), typo.dj.length === 1 && typo.dj[0].includes("Theo Parrish"));
+
+  // 5. Further back, only on a press.
+  await field.fill("backme");
+  await p.waitForSelector("text=Old Night Thirty", { timeout: 8000 });
+  const line = () => p.locator("[data-search-range]").innerText();
+  const further = p.locator("[data-further-back]");
+  check(tag("the range in use is a quiet line"), (await line()) === "Upcoming and the last 30 days", await line());
+  const furtherText = await further.innerText();
+  check(tag("the button says what it will cover"),
+    /Search further back/.test(furtherText) && /to four months ago/.test(furtherText), furtherText.replace(/\n/g, " | "));
+  const furtherBox = await further.boundingBox();
+  check(tag("and is at least 44px tall"), furtherBox !== null && furtherBox.height >= 44, furtherBox ? String(furtherBox.height) : "none");
+  check(tag("nothing has reached back before it is pressed"),
+    log.filter((l) => l.back !== null).length === 0, JSON.stringify(log.filter((l) => l.back !== null)));
+  await p.locator("[data-search-range]").scrollIntoViewIfNeeded();
+  await shot("further-back");
+  await further.click();
+  await p.waitForSelector("text=Older Night Backme 120", { timeout: 8000 });
+  check(tag("pressing it asks for back=120"), log.some((l) => l.q === "backme" && l.back === "120"), JSON.stringify(log.slice(-2)));
+  check(tag("and the range line changes to match"), (await line()) === "Upcoming and the last four months", await line());
+  check(tag("and offers the step after that"), /to seven months ago/.test(await further.innerText()));
+
+  // The range belongs to one search.
+  await field.fill("theo");
+  await p.waitForSelector("text=Theo Parrish All Day", { timeout: 8000 });
+  await field.fill("backme");
+  await p.waitForSelector("text=Old Night Thirty", { timeout: 8000 });
+  check(tag("changing the query puts the range back to the default"),
+    (await line()) === "Upcoming and the last 30 days" && (await p.locator("text=Older Night Backme 120").count()) === 0, await line());
+
+  // 6. Nothing found: say what was searched, and what could help.
+  await field.fill("nothing here");
+  await p.waitForSelector("[data-search-none]", { timeout: 8000 });
+  const none = await p.locator("[data-search-none]").innerText();
+  check(tag("no results names the query and the range searched"),
+    none.includes("“nothing here”") && /last 30 days/.test(none), none.replace(/\n/g, " | ").slice(0, 160));
+  check(tag("and offers to search further back"), (await p.locator("[data-search-none] [data-further-back]").count()) === 1);
+  check(tag("and the recent searches"),
+    (await p.locator("[data-search-none] [data-recent] button").count()) > 1);
+  await shot("no-results");
+  await p.locator("[data-search-none] [data-further-back]").click();
+  await p.waitForFunction(() => /four months/.test(document.querySelector("[data-search-none]")?.innerText ?? ""), null, { timeout: 8000 });
+  check(tag("pressing it there searches further and says so"),
+    log.some((l) => l.q === "nothing here" && l.back === "120"));
+
+  // Escape closes.
+  await p.keyboard.press("Escape");
+  await p.waitForTimeout(600);
+  check(tag("Escape closes search"), (await dialog.count()) === 0);
+  await ctx.close();
+}
+
 await browser.close();
 shutdown();
 
