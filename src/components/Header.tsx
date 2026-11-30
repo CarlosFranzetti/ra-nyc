@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { format } from "date-fns";
-import { CalendarDays, Keyboard, Search } from "lucide-react";
+import { Keyboard, Search, Star } from "lucide-react";
 import { DividedBoxes } from "@/components/DividedBoxes";
 import { useIsDesktop } from "@/hooks/useIsDesktop";
 import { NO_TAPS, tap, type TapState } from "@/lib/secretTaps";
@@ -20,6 +20,10 @@ interface HeaderProps {
   selectedDate: Date;
   onDateChange: (date: Date) => void;
   onSearchClick: () => void;
+  /** Opens the Favourites sheet. */
+  onFavourites: () => void;
+  /** Whether that sheet is open, for the button's state. */
+  favouritesOpen?: boolean;
   /** How many events the current filters leave, for the caption to alternate to. */
   eventCount: number;
   /** Double-tap on the logo: back to tonight, freshly loaded. */
@@ -61,6 +65,8 @@ export function Header({
   selectedDate,
   onDateChange,
   onSearchClick,
+  onFavourites,
+  favouritesOpen = false,
   eventCount,
   onToday,
   onShortcuts,
@@ -161,6 +167,32 @@ export function Header({
       ? count
       : format(selectedDate, "EEE, MMM d");
 
+  /**
+   * The centred date is the way into the calendar: tap the date, get the
+   * month, as in iOS Calendar and Fitness. It used to swap with the head count
+   * on a tap, which nobody could have guessed, and the calendar lived behind an
+   * icon; the icon is now Favourites. The caption still alternates with the
+   * count on its own timer, so the count is never hidden for good.
+   *
+   * It is the Popover's trigger (so it gets `aria-expanded`), and while the
+   * calendar's chunk loads the same button stands in without the popover.
+   */
+  const dateButton = (
+    <button
+      type="button"
+      aria-live="polite"
+      aria-label={`${caption}. Pick a date`}
+      className="tap-row absolute left-1/2 -translate-x-1/2 justify-center rounded px-2 text-xs font-semibold text-primary desk:text-sm"
+    >
+      {/* Keyed on the text so React remounts the span on every swap, which is
+          what restarts the fade — a plain text change would swap the
+          characters with no transition to animate. */}
+      <span key={caption} className={cn("block", "caption-swap")}>
+        {caption}
+      </span>
+    </button>
+  );
+
   return (
     <header className="sticky-blur sticky top-0 z-40 bg-background/80 backdrop-blur-lg border-b border-border/50 pt-safe">
       {/* py in literal px, not the density-scaled scale.
@@ -215,24 +247,11 @@ export function Header({
             still `absolute` and still narrow, so it does not eat the logo's tap
             target — which matters, because that target is counting to
             seventeen. */}
-        <button
-          type="button"
-          onClick={() => {
-            setShowCount((current) => !current);
-          }}
-          aria-live="polite"
-          aria-label={
-            desktop ? caption : `${caption}. Tap to switch between the date and the number of events.`
-          }
-          className="tap-row absolute left-1/2 -translate-x-1/2 justify-center rounded px-2 text-xs font-semibold text-primary desk:text-sm"
-        >
-          {/* Keyed on the text so React remounts the span on every swap, which
-              is what restarts the fade — a plain text change would swap the
-              characters with no transition to animate. */}
-          <span key={caption} className={cn("block", "caption-swap")}>
-            {caption}
-          </span>
-        </button>
+        <Suspense fallback={dateButton}>
+          <CalendarPopover selectedDate={selectedDate} onDateChange={onDateChange}>
+            {dateButton}
+          </CalendarPopover>
+        </Suspense>
 
         <div className="flex items-center gap-1">
           {/* Left of the calendar. A button rather than an inline field: at this
@@ -255,18 +274,15 @@ export function Header({
               <Keyboard className="h-[20px] w-[20px]" />
             </button>
           )}
-          <Suspense
-            fallback={
-              <span className="tap text-muted-foreground">
-                <CalendarDays className="h-[20px] w-[20px]" />
-              </span>
-            }
+          <button
+            type="button"
+            onClick={onFavourites}
+            aria-label="Favourites"
+            aria-expanded={favouritesOpen}
+            className="tap rounded-md text-muted-foreground hover:text-foreground active:text-foreground active:scale-95 transition-all"
           >
-            <CalendarPopover
-              selectedDate={selectedDate}
-              onDateChange={onDateChange}
-            />
-          </Suspense>
+            <Star className="h-[20px] w-[20px]" />
+          </button>
           {/* Arming happens on *close*, not on open, which is what makes the
               sequence a sequence: the panel has to have been opened and
               dismissed before the taps count for anything. Opening it again

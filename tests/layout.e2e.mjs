@@ -682,7 +682,7 @@ check("and does not move type",
   // The icon-only controls are square and fixed in both dimensions, since they
   // carry no text to grow. Checked by name, so this cannot be satisfied by a
   // control quietly disappearing from the screen.
-  const ICONS = ["Search events", "Pick a date", "Customize"];
+  const ICONS = ["Search events", "Favourites", "Customize"];
   // From the pre-sheet snapshot: with a sheet open these sit behind it on a
   // page that has been scaled back to 0.933, so they measure 41 and are not
   // pressable anyway. See the note in `measure`.
@@ -725,7 +725,7 @@ check("and does not move type",
     return d.toLocaleString("en-US", { month: "long", year: "numeric" });
   };
 
-  await p.locator('button[aria-label="Pick a date"]').click();
+  await p.locator(`button[aria-label$=". Pick a date"]`).click();
   const popover = p.locator("[data-radix-popper-content-wrapper]");
   await popover.waitFor({ timeout: 5000 });
 
