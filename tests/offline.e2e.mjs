@@ -194,6 +194,17 @@ const server = createServer((req, res) => {
     return;
   }
 
+  if (url.pathname === "/api/image" && url.searchParams.has("refused")) {
+    res.writeHead(403, { "Content-Type": "image/png" });
+    res.end(PIXEL_PNG);
+    return;
+  }
+  if (url.pathname === "/api/image" && url.searchParams.has("notimage")) {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    res.end("<html>blocked</html>");
+    return;
+  }
+
   if (url.pathname === "/api/image") {
     imageHits += 1;
     res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-store" });
@@ -541,6 +552,30 @@ check(
   full.count === 20 && full.newestPresent && !full.leakedIntoResized,
   JSON.stringify(full),
 );
+
+// The worker stores only what it can check: a refusal and an HTML body that a
+// proxy answered with are handed to the page and not kept, and RA's own hosts
+// (opaque to the worker) are never stored.
+const refusals = await page.evaluate(async ({ flyerUrl }) => {
+  const q = encodeURIComponent(flyerUrl);
+  const a = await fetch(`/api/image?u=${q}&w=160&refused=1`);
+  const b = await fetch(`/api/image?u=${q}&w=160&notimage=1`);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const kept = [];
+  for (const name of await caches.keys()) {
+    if (!name.startsWith("ra-img") && !name.startsWith("ra-full")) continue;
+    for (const k of await (await caches.open(name)).keys()) kept.push(k.url);
+  }
+  return {
+    statuses: [a.status, b.status],
+    refusedKept: kept.some((u) => u.includes("refused=1")),
+    htmlKept: kept.some((u) => u.includes("notimage=1")),
+    ra: kept.some((u) => /imgproxy\.ra\.co|\/\/images\.ra\.co\/(?!dummy|full-dummy)/.test(u)),
+  };
+}, { flyerUrl: FLYER_URL });
+check("a 403 and a non-image answer from the proxy are not stored, nor any RA-host response",
+  refusals.statuses[0] === 403 && !refusals.refusedKept && !refusals.htmlKept && !refusals.ra,
+  JSON.stringify(refusals));
 
 await browser.close();
 server.close();

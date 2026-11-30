@@ -31,12 +31,12 @@
  *   change, so asking again would be pure waste, and the index now reaches five
  *   years back: those nights must not compete with the live window for
  *   `ra-data`'s 200 places, nor be evicted by it. See `handleHistory`.
- * - **RA flyers** (`images.ra.co`, direct, and `/api/image`, our own proxy
- *   fallback) — cache first, capped at `MAX_IMG_ENTRIES` with the oldest
- *   *touch* evicted first. This is the one deliberate exception to leaving
- *   other origins alone below: the whole point is to make a flyer that has
- *   already been seen open instantly, which needs its bytes in *our* cache,
- *   not just RA's CDN having served them once.
+ * - **RA flyers via `/api/image`** (our own same-origin proxy) — cache first,
+ *   only a 2xx that says it is an image, in two caches: resized (`ra-img-v2`,
+ *   capped at `MAX_IMG_ENTRIES`, oldest *touch* evicted first) and full size
+ *   (`ra-full-v1`). Flyers fetched directly from RA's hosts are left to the
+ *   browser's HTTP cache: their responses are opaque here, so a refusal could
+ *   not be told from a flyer (see the note at `imageCacheFor`).
  *
  * Everything else — search, artist resolution, venue geocoding, tiles, and
  * every third-party request a set's player makes — is left alone entirely.
@@ -132,12 +132,17 @@ const MAX_IMG_ENTRIES = 600;
 const MAX_FULL_ENTRIES = 20;
 
 /**
- * RA's flyer CDN. The only cross-origin host this file ever touches — see the
- * exception carved out in `fetch` below. `/api/image` (our own same-origin
- * proxy fallback, used when this host's hotlink protection blocks a direct
- * browser request) is matched separately, by path, since it's same-origin.
+ * RA's own hosts (`images.ra.co`, `imgproxy.ra.co`) are NOT handled here, and
+ * that is deliberate. A direct `<img>` request is `no-cors`, so the worker sees
+ * an opaque response: status 0, body unreadable. A refusal (the CDN answers a
+ * client it dislikes with a 403) is indistinguishable from a flyer, so storing
+ * "opaque or ok" stored the refusal and replayed it from cache for as long as
+ * the entry lived. Neither host sends CORS headers (checked with an Origin
+ * header), so a `mode: "cors"` request cannot inspect them either. They are
+ * left to the browser's HTTP cache, which the resizer's one-year `max-age`
+ * feeds. Only `/api/image`, same-origin and checkable, goes through
+ * `handleImage`.
  */
-const IMG_HOSTS = new Set(["images.ra.co", "imgproxy.ra.co"]);
 
 /**
  * Which flyer cache a request belongs to. RA's resizer and `/api/image` with a
@@ -471,7 +476,7 @@ async function handleHistory(request, close = () => {}) {
 
 /**
  * Cache-first for RA flyers, whichever of the two paths a request took to get
- * here (see `IMG_HOSTS` / the `/api/image` match in `fetch`).
+ * here (the `/api/image` match in `fetch`).
  *
  * A cache hit is returned immediately and, in the background, re-inserted —
  * delete then put — so its position in `cache.keys()` moves to the end. That
@@ -510,13 +515,12 @@ async function handleImage(request, close = () => {}) {
 
   try {
     const response = await fetch(request);
-    // A direct cross-origin image request is `no-cors`, so the response here
-    // is opaque — status 0, body unreadable to this script, and there is no
-    // way to tell a real flyer from a hotlink-protection rejection apart from
-    // one another. Caching it anyway is the only way to cache a directly
-    // loaded flyer at all; a same-origin `/api/image` response can be checked
-    // properly, so that branch only caches an actual 2xx.
-    const cacheable = response.type === "opaque" || response.ok;
+    // Same-origin, so the response can be read and checked: a real 2xx that
+    // says it is an image. Never an opaque response, never an error body.
+    const cacheable =
+      response.type !== "opaque" &&
+      response.ok &&
+      (response.headers.get("content-type") ?? "").startsWith("image/");
     if (cacheable) {
       await cache.put(request, response.clone());
       void trim(name, max);
@@ -535,14 +539,6 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-
-  // The one deliberate exception to "leave other origins alone" below — see
-  // `IMG_HOSTS`. Checked before the origin bail-out because this host is, by
-  // definition, cross-origin.
-  if (IMG_HOSTS.has(url.hostname)) {
-    event.respondWith(handleImage(request, hold(event)));
-    return;
-  }
 
   // Third-party requests — tiles, players, fonts — are left entirely alone.
   // Caching another origin's bytes here would be both wasteful and a quiet
