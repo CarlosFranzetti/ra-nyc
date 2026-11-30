@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "http";
 import { cacheEvents, missingDays, staleDays } from "./_lib/eventCache.js";
 import { unknownParamsError } from "./_lib/params.js";
@@ -107,8 +108,13 @@ function send(res: ServerResponse, status: number, body: unknown): void {
 function authorised(req: IncomingMessage): boolean {
   const secret = process.env.CRON_SECRET;
   if (!secret) return false;
-  const header = req.headers.authorization ?? "";
-  return header === `Bearer ${secret}`;
+  // Hashed first so the buffers are always 32 bytes: the comparison is constant
+  // time, cannot throw on a length mismatch, and does not leak the secret's length.
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(
+    digest(req.headers.authorization ?? ""),
+    digest(`Bearer ${secret}`),
+  );
 }
 
 function shift(days: number): string {
