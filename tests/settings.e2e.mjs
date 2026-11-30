@@ -120,7 +120,7 @@ const page = await context.newPage();
 await page.route("**/api/events*", (route) =>
   route.fulfill({ contentType: "application/json", body: PAYLOAD }),
 );
-await page.route("**/images.ra.co/**", (route) => route.abort());
+await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
 
 await page.goto(BASE, { waitUntil: "domcontentloaded" });
 await page.waitForSelector("text=Event number 0", { timeout: 20000 });
@@ -411,7 +411,7 @@ async function fresh(stored, { viewport = { width: 390, height: 844 }, init } = 
   await p.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   // Optional faces come from Google Fonts: answer with an empty sheet, count the asks.
   await p.route("https://fonts.googleapis.com/**", (route) =>
     route.fulfill({ contentType: "text/css", body: "" }),
@@ -532,7 +532,7 @@ const deskPage = await desktop.newPage();
 await deskPage.route("**/api/events*", (route) =>
   route.fulfill({ contentType: "application/json", body: PAYLOAD }),
 );
-await deskPage.route("**/images.ra.co/**", (route) => route.abort());
+await deskPage.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
 await deskPage.goto(BASE, { waitUntil: "domcontentloaded" });
 await deskPage.waitForSelector("text=Event number 0", { timeout: 20000 });
 check("the browser reports a fine pointer, so the gate is actually under test",

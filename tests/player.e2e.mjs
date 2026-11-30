@@ -231,7 +231,7 @@ await page.route("**/w.soundcloud.com/player/**", (route) =>
 await page.route("**/w.soundcloud.com/player/api.js", (route) =>
   route.fulfill({ contentType: "application/javascript", body: FAKE_SC }),
 );
-await page.route("**/images.ra.co/**", (route) => route.abort());
+await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
 
 const seek = page.locator('input[aria-label="Seek"]');
 const toggle = page.locator('button[aria-label="Play"], button[aria-label="Pause"]').first();

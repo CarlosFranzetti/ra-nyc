@@ -55,7 +55,7 @@ for (const real of [true, false]) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
   await page.route("**/api/events*", (r) => r.fulfill({ contentType: "application/json", body: EVENTS }));
-  await page.route("**/images.ra.co/**", (r) => r.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (r) => r.abort());
   await page.route("**tile.openstreetmap.org/**", (r) => (real ? r.continue() : r.fulfill({ contentType: "image/svg+xml", body: TILE })));
   await page.addInitScript(() => localStorage.removeItem("ra-map-layers"));
   await page.goto(BASE, { waitUntil: "domcontentloaded" });

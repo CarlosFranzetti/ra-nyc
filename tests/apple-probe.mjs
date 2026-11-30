@@ -55,7 +55,7 @@ const browser = await chromium.launch({ executablePath: findChromium() });
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 const page = await ctx.newPage();
 await page.route("**/api/events*", (r) => r.fulfill({ contentType: "application/json", body: PAYLOAD }));
-await page.route("**/images.ra.co/**", (r) => r.abort());
+await page.route("**/{images,imgproxy}.ra.co/**", (r) => r.abort());
 await page.goto(BASE, { waitUntil: "domcontentloaded" });
 await page.waitForSelector("article", { timeout: 20000 });
 await page.waitForTimeout(600);

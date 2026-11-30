@@ -102,7 +102,7 @@ async function measure({ width, height, density = "default", textSize = "0", typ
   await page.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await page.route("**/images.ra.co/**", (route) => route.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await page.addInitScript(
     ([d, t, f]) =>
       localStorage.setItem(
@@ -181,7 +181,7 @@ async function measure({ width, height, density = "default", textSize = "0", typ
   await page.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await page.route("**/images.ra.co/**", (route) => route.abort());
+  await page.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await page.goto(BASE, { waitUntil: "domcontentloaded" });
   await page.waitForSelector("text=Event number 0", { timeout: 20000 });
 
@@ -443,7 +443,7 @@ check("and does not move type",
     if (date) asked.add(date);
     return route.fulfill({ contentType: "application/json", body: PAYLOAD });
   });
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
   // Long enough for an idle callback. The scan deliberately waits for the
@@ -491,7 +491,7 @@ check("and does not move type",
     if (date) hits.set(date, (hits.get(date) ?? 0) + 1);
     return route.fulfill({ contentType: "application/json", body: PAYLOAD });
   });
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
   await p.waitForTimeout(3500); // let the opening scan finish, so its fetches do not count
@@ -573,7 +573,7 @@ check("and does not move type",
     await p.route("**/api/events*", (route) =>
       route.fulfill({ contentType: "application/json", body: PAYLOAD }),
     );
-    await p.route("**/images.ra.co/**", (route) => route.abort());
+    await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
     await p.addInitScript(
       ([d, t]) =>
         localStorage.setItem(
@@ -732,7 +732,7 @@ check("and does not move type",
   await p.route("**/api/events*", (route) =>
     route.fulfill({ contentType: "application/json", body: PAYLOAD }),
   );
-  await p.route("**/images.ra.co/**", (route) => route.abort());
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
   await p.goto(BASE, { waitUntil: "domcontentloaded" });
   await p.waitForSelector("article", { timeout: 20000 });
 
@@ -773,6 +773,196 @@ check("and does not move type",
   check("nor forward past a year ahead", ahead.disabled && ahead.text.includes(monthName(365)),
     `${monthName(365)} / ${ahead.text.split("\n")[0]}`);
   await ctx.close();
+}
+
+// ---------------------------------------------------------------------------
+// Flyers: what a card asks for, and what happens when it is refused.
+//
+// Every outside host is stubbed, so none of this depends on what the sandbox's
+// network allows. A flyer is a thumbnail 80px wide: the card should ask RA's
+// resizer for a width that suits the screen's pixel density, and a refusal
+// should walk the chain (our proxy resizing, our proxy at full size) and end on
+// the venue initial, never on a broken-image icon.
+// ---------------------------------------------------------------------------
+{
+  // A flat 320px PNG: big enough that a srcset's density correction cannot round its natural width to zero.
+  const PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAUAAAAFACAIAAABC8jL9AAACsElEQVR42u3TQQkAAAwDsUqpf5X1sN8gkXBwKfBWJAADAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDAYGDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYGDAwYGDAwGBgwMCAgQEDg4EBAwMGBgMDBgYMDBgYDAwYGDAwYGAwMGBgwMBgYMDAgIEBA4OBAQMDBgYMDAYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwICBwcCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIEBA4OBAQMDBgYMDAYGDAwYGDAwGBgwMGBgMDBgYMDAgIHBwICBAQMDBgYDAwYGDAwGBgwMGBgwMBgYMDBgYDAwYGDAwICBwcCAgQEDAwYGAwMGBgwMBgYMDBgYMDAYGDAwYGDAwGBgwMCAgcHAgIEBAwMGBgMDBgYMDBgYDAwYGDAwGBgwMGBgwMBgYMDAgIHBwICBAQMDBgYDAwYGDAwYGAwMGBgwMBgYMDBgYMDAYGDAwICBAQODgQEDAwYGAwMGBgwMGBgMDBgYMDAYWAIwMGBgwMBgYMDAgIEBA4OBAQMDBgYDAwYGDAwYGAwMGBgwMGBgMDBgYMDAYGDAwICBAQODgQEDAwYGDAwGBgwMGBgMDBgYMDBgYDAwYGDAwGBgwMCAgQEDg4EBAwMGBgwMBgYMDBgYDAwYGDAwYGAwMGBgwMCAgcHAgIGBmwHVHAjLlv9EswAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const HASH = "218e5a71fc39a8059c53c93878f1afdc2fc1e3d1";
+  const ORIGINAL = `https://images.ra.co/${HASH}.jpg`;
+  const B64 = Buffer.from(ORIGINAL).toString("base64url");
+  const FLYER_PAYLOAD = JSON.stringify({
+    date: TODAY,
+    events: Array.from({ length: 3 }, (_, i) => ({ ...ev(i), imageUrl: ORIGINAL })),
+    count: 3,
+  });
+
+  /**
+   * `plan` says what each host does: "ok" serves the PNG, "fail" aborts (a
+   * network refusal) or 502s (our own function), and the proxy distinguishes a
+   * resized request (`w=`) from an original one.
+   */
+  async function flyerRun({ dpr = 1, plan, open = false }) {
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: dpr,
+      hasTouch: true,
+      isMobile: true,
+    });
+    const p = await ctx.newPage();
+    const seen = [];
+    p.on("request", (r) => {
+      if (/imgproxy\.ra\.co|images\.ra\.co|\/api\/image/.test(r.url())) seen.push(r.url());
+    });
+    await p.route("**/api/events*", (route) =>
+      route.fulfill({ contentType: "application/json", body: FLYER_PAYLOAD }),
+    );
+    await p.route("**/imgproxy.ra.co/**", (route) =>
+      plan.resizer === "ok"
+        ? route.fulfill({ contentType: "image/png", body: PNG })
+        : route.abort(),
+    );
+    await p.route("**/images.ra.co/**", (route) =>
+      plan.original === "ok"
+        ? route.fulfill({ contentType: "image/png", body: PNG })
+        : route.abort(),
+    );
+    await p.route("**/api/image*", (route) => {
+      const resized = new URL(route.request().url()).searchParams.has("w");
+      const ok = resized ? plan.proxyResized === "ok" : plan.proxyOriginal === "ok";
+      return ok
+        ? route.fulfill({ contentType: "image/png", body: PNG })
+        : route.fulfill({ status: 502, contentType: "application/json", body: "{}" });
+    });
+    await p.goto(BASE, { waitUntil: "domcontentloaded" });
+    await p.waitForSelector("article", { timeout: 20000 });
+    await p.waitForTimeout(1200);
+    const card = await p.evaluate(() => {
+      const a = document.querySelector("article");
+      const img = a.querySelector("img");
+      return {
+        hasImg: Boolean(img),
+        currentSrc: img ? img.currentSrc : null,
+        loaded: img ? img.complete && img.naturalWidth > 0 : null,
+        initial: img ? null : a.querySelector("span.font-bold")?.textContent ?? null,
+        decoding: img?.decoding ?? null,
+        box: a.querySelector("img")?.parentElement?.getBoundingClientRect().width ?? null,
+      };
+    });
+    let sheet = null;
+    if (open) {
+      await p.locator("article").first().click();
+      await p.waitForSelector('[role="dialog"] img', { timeout: 10000 });
+      await p.waitForTimeout(800);
+      const hero = await p.evaluate(() => {
+        const img = document.querySelector('[role="dialog"] img');
+        return { currentSrc: img.currentSrc, loaded: img.complete && img.naturalWidth > 0 };
+      });
+      // Hold on the hero to open the full-screen viewer.
+      const box = await p.locator('[role="dialog"] img').first().boundingBox();
+      const mid = seen.length;
+      await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await p.mouse.down();
+      await p.waitForTimeout(600);
+      await p.mouse.up();
+      await p.waitForSelector('button[aria-label="Close flyer"]', { timeout: 5000 });
+      await p.waitForTimeout(600);
+      const viewer = await p.evaluate(() => {
+        const img = document
+          .querySelector('button[aria-label="Close flyer"]')
+          .parentElement.querySelector("img");
+        return { src: img?.getAttribute("src") ?? null, loaded: img ? img.complete && img.naturalWidth > 0 : null };
+      });
+      sheet = { hero, viewer, viewerRequests: seen.slice(mid) };
+    }
+    await ctx.close();
+    return { seen, card, sheet };
+  }
+
+  const ALL_OK = { resizer: "ok", original: "ok", proxyResized: "ok", proxyOriginal: "ok" };
+
+  // 1. At 1x and 3x a card asks the resizer for 160 and 320 — and nothing else.
+  for (const [dpr, w] of [[1, 160], [2, 160], [3, 320]]) {
+    const r = await flyerRun({ dpr, plan: ALL_OK });
+    const want = `https://imgproxy.ra.co/_/quality:66/w:${w}/${B64}.jpg`;
+    check(
+      `a card at ${dpr}x asks RA's resizer for ${w}px`,
+      r.card.hasImg && r.card.currentSrc === want && r.card.loaded,
+      r.card.currentSrc ?? "no image",
+    );
+    check(
+      `at ${dpr}x no card touches the original or our proxy`,
+      r.seen.every((u) => u.startsWith("https://imgproxy.ra.co/")),
+      `${r.seen.length} requests`,
+    );
+    if (dpr === 1) {
+      check("the card's image decodes asynchronously", r.card.decoding === "async");
+      check(
+        "the card reserves an 80px square for the flyer before it loads",
+        Math.round(r.card.box) === 80,
+        `${r.card.box}px`,
+      );
+    }
+  }
+
+  // 2. The resizer refuses: our proxy is asked for the same width.
+  {
+    const r = await flyerRun({ dpr: 1, plan: { ...ALL_OK, resizer: "fail" } });
+    const proxy = `/api/image?u=${encodeURIComponent(ORIGINAL)}&w=160`;
+    check(
+      "a refused resizer falls back to our proxy at the same width",
+      r.card.loaded && r.card.currentSrc.endsWith(proxy),
+      r.card.currentSrc ?? "no image",
+    );
+    check("and the browser never fetched the original", !r.seen.some((u) => u.startsWith(ORIGINAL)));
+  }
+
+  // 3. The proxy's resized answer fails too: the original, through our proxy.
+  {
+    const r = await flyerRun({ dpr: 1, plan: { ...ALL_OK, resizer: "fail", proxyResized: "fail" } });
+    const proxy = `/api/image?u=${encodeURIComponent(ORIGINAL)}`;
+    check(
+      "then the original through our proxy",
+      r.card.loaded && r.card.currentSrc.endsWith(proxy),
+      r.card.currentSrc ?? "no image",
+    );
+  }
+
+  // 4. Everything fails: the placeholder, not a broken-image icon.
+  {
+    const r = await flyerRun({
+      dpr: 1,
+      plan: { resizer: "fail", original: "fail", proxyResized: "fail", proxyOriginal: "fail" },
+    });
+    check(
+      "a flyer that fails every stage shows the venue initial and no <img>",
+      !r.card.hasImg && r.card.initial === "N",
+      JSON.stringify(r.card),
+    );
+    check(
+      "and it walked the whole chain: resizer, proxy resized, proxy original",
+      r.seen.some((u) => u.startsWith("https://imgproxy.ra.co/")) &&
+        r.seen.some((u) => u.includes("/api/image") && u.includes("&w=160")) &&
+        r.seen.some((u) => u.includes("/api/image") && !u.includes("&w=")),
+    );
+  }
+
+  // 5. The sheet's hero is resized to the screen; the full-screen viewer is not.
+  {
+    const r = await flyerRun({ dpr: 3, plan: ALL_OK, open: true });
+    check(
+      "the sheet's hero asks the resizer for 1080px at 3x",
+      r.sheet.hero.loaded && r.sheet.hero.currentSrc === `https://imgproxy.ra.co/_/quality:72/w:1080/${B64}.jpg`,
+      r.sheet.hero.currentSrc,
+    );
+    check(
+      "the full-screen viewer asks for the original",
+      r.sheet.viewer.src === ORIGINAL && r.sheet.viewerRequests.some((u) => u === ORIGINAL),
+      `${r.sheet.viewer.src} / ${r.sheet.viewerRequests.join(" ")}`,
+    );
+  }
 }
 
 await browser.close();
