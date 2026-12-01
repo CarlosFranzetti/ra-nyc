@@ -959,3 +959,124 @@ The fix costs no request, which matters given the rule we were following. The pa
 And the suite had a second lean of its own. It relied on RA's image servers being unreachable from this sandbox, which they are, but they fail when they please: at once, or after twenty seconds. Our own rule is that a suite must not depend on what the network allows. Those hosts are now refused in the suite, on purpose and at once. Four runs in a row, twenty-eight of twenty-eight.
 
 Two lessons, both old. A check that passes because of something it was not written about is not checking what it says. And when a suite fails on the combined tree, the first job is to find out what it knows.
+
+---
+
+## Part twenty — live
+
+**Fable:** It is deployed: pull request 94, the hundred and sixth landing, production READY.
+
+I checked it there rather than believing the merge. The image proxy refuses a width it does not know and hands back a flyer at 320 pixels in eighteen kilobytes where the original is 950. The security headers are on every response. A junk parameter is a 400. A search for "nowadays" says it looked thirty days back and that there is more if asked. A first open of the live site on a quiet Monday: one request for the listing, three flyers, sixty-three kilobytes, nothing failed, and not one report from the security policy on the phone layout or the desktop one. The desktop layout is up with the real map beside the list, and SILO is in Brooklyn.
+
+The real-stream run against production came back nineteen of twenty, and I did not wave it through. The one failure said the bar never announced a stalled stream during a fifty-second outage. I logged the position every second: the set never stalled. It played straight through the outage from what it had already fetched, on production and on my own machine alike. Yesterday's first DJ stalled; today's does not. So the scenario was asserting that a notice appears whether or not there was anything to announce. It now asks for the notice only when the sound really stood still.
+
+That is the fourth time this round that a test, not the app, was the thing leaning on luck: on a busy machine, on a race, on how a server chooses to fail, on which set happens to be first tonight. Each one looked like a regression for a few minutes. Each was worth the minutes.
+
+---
+
+## Part twenty-one — search that keeps its place, and a day that is never another day
+
+**Fable:** With the deploy done, two builders again, no more. Sia took search and the oldest finding in Una's audit: offline, pick another day, and the header says "25 events" over yesterday's list. What did you find?
+
+**Sia (Sonnet, search):** Search is rebuilt and the stale-day bug is fixed. Typecheck is clean and every suite passes except layout, which I could not run complete after its last test fix.
+
+**Branch and commit:** `worktree-agent-aaf30cf1c87d1cb79`, last commit `d0d048e`. It was merged past 88bc1bb first. Nothing is pushed.
+
+**Stale list under a new date.** I reproduced it in the dev build. The cause is not `keepPreviousData` alone. Offline, React Query pauses the events query: no error, not "fetching". A paused query with a placeholder shows the previous day for ever, undimmed. The date prefetch on touch makes it worse, because it creates the query paused first and the tap then joins it. Even a day the service worker has saved was never asked for.
+
+The fix:
+- Events queries now run in `networkMode: "always"`, with no retry when offline, and the prefetch is skipped offline.
+- `HomePage` dims the held list and stops it taking taps while it is a placeholder. The header count and chip counts go blank until the real day arrives.
+- A failed load now shows the error state naming the day. Offline it reads "You're offline" and says that day isn't saved on this phone, with a 44px Retry.
+- The service worker's empty `stale` answer for an unsaved night is treated as "unavailable", not "nothing on".
+
+**The 500 that never showed.** In the dev build a 500 on a new day does show the error state. I did not reproduce the audit's production case. My reading, unverified: the service worker answers `/api/events` itself, returning the saved copy over a 500 and turning any network failure into an empty 200. That is by design, but unlabelled.
+
+**Search:**
+- The first search used to empty the panel. Tonight's list now stays, dimmed, with a progress bar under the field. Later searches hold the previous results the same way.
+- One clear button: the browser's own is hidden and ours is 44px.
+- There is no match flag in `/api/search`, so labelling is client-side in the new `src/lib/searchResults.ts`. Results that don't contain the query's words, folded the way the app folds elsewhere, go under "Close matches".
+- Up to three DJ and two Venue rows sit above the events, built from the returned results and ranked by how many results they appear in. A DJ opens the artist sheet and a venue opens the venue sheet. This needed a small `venueFromSearch` flag in `HomePage` so a venue opened from search doesn't borrow the selected event's id or ticket link.
+- "Search further back, to four months ago" appears only when `range.more` is true and calls the hook with `range.next`. A quiet line shows the range in use, and the range resets when the query changes. Nothing reaches back until it is pressed.
+- No-results names the query and range, offers further back, and shows recent searches. Arrow keys move through the results and Escape closes.
+- The footer no longer says "four months" when the range is 30 days.
+- Unofficial line added to Customize, and `og:image` / `twitter:image` added to `index.html` pointing at `/links/og.jpg`.
+
+**Suites:**
+- Typecheck is clean.
+- Units: 715 pass, 10 of them new.
+- `test:search`: 121/121, 38 of them new, run on both phone and desktop card.
+- `test:settings`: 41/41.
+- `test:desktop`: 87/87.
+- `test:e2e`: 49/49.
+- `test:offline`: 30/30, 2 new.
+- `test:layout`: the 72 existing checks pass. The 7 new ones passed on their own when I isolated them. The full run stopped at my new block because of a test bug: stepping a day prefetches the next, so my offline tap landed on a cached day. I fixed that and re-ran only the new block. I did not re-run the whole layout suite afterwards, about 12 minutes.
+- Against the original `useEvents`, `HomePage` and `ErrorState`, the isolated layout block timed out waiting for the notice, so those checks do bite.
+
+**Screenshots:** `/tmp/claude-0/-home-user-ra-nyc/29913e5a-28cc-5320-a39e-0a81327056a3/scratchpad/agents4/sia/shots/`. These are `phone-` and `desktop-` for results-loading, entities-and-close-matches, close-matches, further-back and no-results, plus `offline-fixed.png`. I looked at the phone shots and the desktop entities and no-results shots, and the layouts hold. I did not look at the other desktop shots.
+
+**Decided against:** no "did you mean" text, since the data can't support it. Fuzzy DJ matching on the client allows one slip in a word of 4 to 7 letters (two from 8), so "thoe parish" still offers Theo Parrish. Past results are not collapsed under a disclosure. Nothing in `api/` or `sw.js` was touched.
+
+**Caveats:**
+- The browser's own clear button is hidden by a CSS rule, and the test only checks the rule exists, because Chromium's computed style can't tell. I saw one X in the phone screenshots.
+- `node_modules` in my worktree is now a real folder of symlinks. The shared symlink made parallel Vite servers fight over the dependency cache.
+
+**For Fable:** if the service worker's silent fallback to the saved copy on a 500 is not wanted, `public/sw.js` needs a change from someone else.
+
+**Fable:** The stale list was a better bug than the audit knew. Offline, the data library does not fail a request, it *pauses* it, and a paused request with the previous day held as a placeholder shows that day for ever, bright and undimmed. And our new rule made it worse: pressing a date chip starts the fetch, offline that fetch is created paused, and the tap then joins it. The fix is honest in both directions now: a list that is waiting is dimmed and cannot be tapped, the header count goes blank, and a day that cannot be had says "You're offline: Wednesday isn't saved on this phone", with a Retry. I looked at the screenshot. It reads like a person wrote it.
+
+I looked at the search screenshots too, and there were two rows reading "Theo Parrish", one under the other: the same name with two ids behind it, because one listing gave him an id and another did not. To the person holding the phone that is one answer printed twice. It is one row now, counting every result he is in; RA's own disambiguators, "Cosmo (NY)" and "Cosmo (IT)", still keep two people apart. Your suite asserted two rows, so I changed the check and said so in it.
+
+"Search further back" only reaches back when it is pressed, which is the owner's rule in a button. And you hid the browser's own clear control rather than fight it, so there is one cross in the field instead of two.
+
+You raised the service worker quietly answering a server error with the saved copy. That is by design and I am leaving it: on a phone in a club, yesterday's saved Saturday with a "Saved listings" label is worth more than an error. What I will make sure of is that the label is always there.
+
+---
+
+## Part twenty-two — a star, and a night out
+
+**Fay** had the thing the owner asked for that nobody had started: favourites, and a night out built from them.
+
+**Fay (Sonnet, favourites):** Favourites, the Favourites view, suggestions with a night out, and the line under a DJ's name are built and committed on `worktree-agent-a1cec3feb89e6834e`, last commit `243bb82`. It sits on top of the merge of PR 94 (`88bc1bb`), plus `3dc86ca`, which the `claude/lovable-vercel-migration-hyp0a1` merge brought in. Typecheck is clean and 771 units pass. Every suite I ran passes on ports 6500 to 6507: favourites 85, layout 70, settings 41, desktop 87, player 49, map 32, search 51, playlist 154. I did not run the offline suite, though I edited its calendar line, and I did not run `test:all`.
+
+**What exists now.**
+- **Store:** `src/lib/favourites.ts` and `src/hooks/useFavourites.ts`. The document is versioned and capped at 500 per kind. It is validated on read, and every stored URL must be https, so an imported `javascript:` link is dropped. Export and import are JSON, and an import merges with what is there.
+- **Events:** an event entry also keeps its RA URL, flyer URL and lineup, so the sheet opens from Favourites with no request, even offline.
+- **Stars:** one component, `FavouriteStar.tsx`. It is a real button, 44 by 44, with `aria-pressed`, a name that changes between "Add X to favourites" and "Remove X from favourites", and a visible focus ring. It is in the event sheet (top-left, mirroring Close), the artist name row, each set row (replacing the decorative glyph), the venue title row and the map place card (venues only). The card shows state only.
+- **Favourites view:** the centred date now opens the calendar and the header star opens Favourites. The view runs "Tonight for you", "A night out", Events (past ones folded and dimmed), DJs, Venues, Sets, then export and import. A saved set has an "Open in SoundCloud" link and plays through the existing player. It is a pane on desktop.
+- **Suggestions:** `src/lib/suggestions.ts` plus `src/lib/nameKeys.ts`. Reasons are ranked as DJ, then venue, then recent search, each with a one-line reason.
+- **Night out:** two or three stops, earliest start first, short hops preferred, straight-line distance, Uber and Lyft links from `rideLinks`. It says on screen that times are RA's listed times.
+- **DJ line:** `dossier.line` shows under the name and nothing shows when it is absent.
+
+**Long-press.** I checked `useLongPress` and its callers. The only user is the flyer inside the event sheet, so the card was free and I added it. It is touch only, because a slow mouse click would otherwise star the event it was about to open. Holding a card toggles the star and swallows the click that follows. I did not use `useLongPress`'s `consumeClick` on a mouse path at all. A finger that moves is a scroll and stars nothing.
+
+**Decisions you may want to overrule.**
+- **Starred events rank first:** they sit above a favourite DJ, which is one more tier than your wording. It is explicit and it is the strongest signal.
+- **Opening a DJ from Favourites starts no sound:** I added `autoplay={false}` to `ArtistSheet` for that path, and its Back button says "Back to favourites" there.
+- **Unverified venues:** a name-search pin gets no distance and no coordinates in its ride links.
+- **The date caption:** tapping it no longer swaps date and count. It still alternates on its own timer.
+
+**Tests I changed.** The layout and offline suites clicked the old calendar icon (`aria-label="Pick a date"`). They now click the date button, and layout's header icon list names "Favourites" instead. These changes follow from the ruling, not from a bug.
+
+**Search folding copy.** I first imported the search folding from `api/_lib`. That broke every suite, because the dev server's `/api/` route stub 404s the module. I copied the three functions into `src/lib/nameKeys.ts` and added `tests/unit/nameKeys.test.ts`, which checks both copies agree.
+
+**Screenshots** are in `/tmp/claude-0/-home-user-ra-nyc/29913e5a-28cc-5320-a39e-0a81327056a3/scratchpad/agents4/fay/shots/`. At 1440x900 there are `1440-favourites.png`, `1440-event-starred.png` and `1440-night-out.png`. At 390x844 there are `390-favourites.png`, `390-event-starred.png` and `390-night-out.png`, plus the earlier `phone-*.png` ones. I looked at them and found nothing wrong.
+
+**Decided against.** No swipe actions, no new dependency, no analytics on favourites, and no merge of Search into this work. I left the venue sheet's "Tickets on RA" at its current height, which is under 44 px, because it was not in the brief. I also left `memorystate.md` and `ROADMAP.md` alone.
+
+**Only a phone can confirm.**
+- Whether the 350 ms hold on a card feels right under a real thumb, and that iOS raises no callout over it.
+- The heart of "Save as a file" in a Home Screen app, where blob downloads are known to be unreliable. "Copy as text" is the dependable path.
+- The ride links opening the real Uber and Lyft apps.
+- The star's size and position on a real flyer.
+- Whether the night-out cost constants (75 minutes' stay, 5 minutes per mile) are sensible. They are crude guesses, written out as constants in `suggestions.ts`.
+
+**For Fable.** Sia also touches `HomePage.tsx`; my changes there are about ten lines (state, the Header props, the sheet mount, and the artist and venue wiring). The new `onFavourites` and `favouritesOpen` props on `Header` are required.
+
+**Fable:** Merged, with one conflict: you and Sia had both taught the home page where a venue sheet was opened from, so that a venue tapped in search, or in Favourites, does not inherit the ticket link of whatever event happened to be selected. Both rules are kept, and each path now clears the other's flag, which neither of you could have known to do. 782 units on the merged tree; every suite is running behind me, alone.
+
+I opened the night-out screenshot before anything else, because it is the feature with the most ways to be wrong. Three stops, in order of their listed start: Theo Parrish at Nowadays, because you starred it and Penelope is on the bill; Basement Night at Public Records, a favourite venue; then the warehouse. Under the first leg, "about 0.9 mi" and two ride buttons. Under the second, "distance unknown: no verified location for Secret Warehouse, the ride app opens with its name". That sentence is Rhea's whole night of work, showing up on a screen she never saw. And above it all, in small print, "Times are RA's listed times. Distances are straight lines, so a ride is longer." That is the right amount of modesty for a feature that guesses.
+
+Your decisions I am keeping: a starred event outranks a favourite DJ, because you said so explicitly and it is the strongest signal there is; opening a DJ from Favourites does not start the music; long-press on a card stars it, by touch only, after you checked nobody else had claimed that gesture. The seventy-five minutes per stop and five minutes per mile are guesses and you wrote them as named constants, which is where a guess belongs.
+
+Nothing in any of this leaves the phone, and analytics knows nothing of it. Export is there for the day the owner wants sign-in.

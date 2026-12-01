@@ -1,3 +1,4 @@
+import { FIRST_OPEN_FLYERS } from "@/components/EventThumb";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router-dom";
@@ -11,6 +12,7 @@ import { EventCard } from "@/components/EventCard";
 import { ArtistSheet } from "@/components/ArtistSheet";
 import { EventDetailsSheet } from "@/components/EventDetailsSheet";
 import { EventSkeleton } from "@/components/EventSkeleton";
+import { FavouritesSheet } from "@/components/FavouritesSheet";
 import { FilterChips } from "@/components/FilterChips";
 import { Header } from "@/components/Header";
 // Drawer chrome only; Leaflet itself loads a level further down, on first open.
@@ -25,6 +27,7 @@ import { PaneTarget } from "@/components/ui/drawer";
 import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
 import {
+  conservativeConnection,
   useEventCacheUpdates,
   isLiveDay,
   useEvents,
@@ -68,10 +71,19 @@ export default function HomePage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedVenue, setSelectedVenue] = useState<string | null>(null);
   const [venueOpen, setVenueOpen] = useState(false);
+  // True while the venue sheet was opened from a search row rather than from an
+  // event's venue line, so it must not borrow the selected event's venue id or
+  // ticket link — that event may be somewhere else entirely.
+  const [venueFromSearch, setVenueFromSearch] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [mapEverOpened, setMapEverOpened] = useState(false);
   const [mapFocus, setMapFocus] = useState<MapFocus | null>(null);
   const [filters, setFilters] = useState<FilterKey[]>([]);
+  // Favourites: its own sheet, and the way an artist or venue opened from it is
+  // told apart from one opened from an event (where the event is underneath).
+  const [favsOpen, setFavsOpen] = useState(false);
+  const [artistFromFavs, setArtistFromFavs] = useState(false);
+  const [venueFromFavs, setVenueFromFavs] = useState<{ id: string | null } | null>(null);
 
   // Desktop: the detail pane is a column of the page and the sheets draw into
   // it. `paneEl` is that column; the sheets find it through `PaneTarget`.
@@ -90,6 +102,7 @@ export default function HomePage() {
       setSheetOpen(false);
       setArtistOpen(false);
       setVenueOpen(false);
+      setFavsOpen(false);
       if (params.has("e")) setParams((p) => clearEventParams(p));
       return;
     }
@@ -99,7 +112,7 @@ export default function HomePage() {
 
   const { layoutDensity } = useTheme();
   const dateString = format(selectedDate, "yyyy-MM-dd");
-  const { data, isLoading, isFetching, error, refetch } = useEvents(dateString);
+  const { data, isLoading, isFetching, isPlaceholderData, error, refetch } = useEvents(dateString);
 
   /**
    * Back to tonight, reloaded — the logo's double-tap.
@@ -157,6 +170,10 @@ export default function HomePage() {
     (event: Event) => {
       setSelectedEvent(event);
       setSheetOpen(true);
+      setVenueFromSearch(false);
+      // One layer at the event's level at a time: opened from Favourites, the
+      // event replaces the list rather than stacking with it.
+      setFavsOpen(false);
       if (desktop) {
         // A new event replaces whatever was stacked over the last one, or the
         // artist you were reading would sit on top of the event you just chose.
@@ -245,9 +262,11 @@ export default function HomePage() {
     () => applyFilters(allEvents, filters),
     [allEvents, filters],
   );
+  // Another day's numbers are not this day's: while the previous list is held
+  // on screen as a placeholder the chips count nothing.
   const counts = useMemo(
-    () => filterCounts(allEvents, filters),
-    [allEvents, filters],
+    () => filterCounts(isPlaceholderData ? [] : allEvents, filters),
+    [allEvents, filters, isPlaceholderData],
   );
 
   const toggleFilter = useCallback((key: FilterKey) => {
@@ -327,6 +346,7 @@ export default function HomePage() {
     onEscape: () => {
       if (venueOpen) setVenueOpen(false);
       else if (artistOpen) setArtistOpen(false);
+      else if (favsOpen) setFavsOpen(false);
       else if (sheetOpen) closeEvent();
       else return false;
       return true;
@@ -334,10 +354,17 @@ export default function HomePage() {
   });
 
   const hasEvents = allEvents.length > 0;
-  const isEmpty = Boolean(data && allEvents.length === 0);
+  // The worker's answer for a night it never saved and cannot fetch is an empty
+  // `stale` 200, which is "we do not know", not "nothing is on". Said as such.
+  const unavailable = Boolean(data?.stale && allEvents.length === 0 && !isPlaceholderData);
+  const isEmpty = Boolean(data && allEvents.length === 0) && !unavailable;
+  const dayLabel = format(selectedDate, "EEE, MMM d");
   // A filtered-to-nothing night is not an empty night, and saying "no events"
   // there would be a lie the user can't undo without guessing why.
   const filteredOut = hasEvents && visibleEvents.length === 0;
+
+  // A phone asking to save data gets only what is on screen, as before.
+  const firstOpenFlyers = conservativeConnection() ? 0 : FIRST_OPEN_FLYERS;
 
   return (
     <>
@@ -360,9 +387,11 @@ export default function HomePage() {
           onDateChange={setSelectedDate}
           onToday={goToTonight}
           onSearchClick={() => setSearchOpen(true)}
+          onFavourites={() => setFavsOpen((open) => !open)}
+          favouritesOpen={favsOpen}
           // The count the caption alternates to. Filtered, because it answers
           // "how many am I looking at" rather than "how many exist".
-          eventCount={visibleEvents.length}
+          eventCount={isPlaceholderData ? 0 : visibleEvents.length}
           onShortcuts={() => setHelpOpen(true)}
         />
 
@@ -413,14 +442,22 @@ export default function HomePage() {
           <div
             className={cn(
               "transition-opacity duration-150",
-              isFetching && !isLoading ? "opacity-60" : "opacity-100",
+              // The previous night, held while this one loads, is dimmed and
+              // inert: it must not read as, or be tappable as, the new day.
+              (isFetching && !isLoading) || isPlaceholderData
+                ? "opacity-60"
+                : "opacity-100",
+              isPlaceholderData && "pointer-events-none",
             )}
+            aria-busy={isPlaceholderData || undefined}
           >
-            {error ? (
+            {error || unavailable ? (
               <ErrorState
                 onRetry={() => void refetch()}
-                detail={error.message}
+                detail={error ? error.message : undefined}
                 retrying={isFetching}
+                day={dayLabel}
+                offline={typeof navigator !== "undefined" && navigator.onLine === false}
               />
             ) : isEmpty ? (
               <EmptyState selectedDate={selectedDate} tonight={currentNight()} onPick={setSelectedDate} />
@@ -439,12 +476,13 @@ export default function HomePage() {
               </div>
             ) : hasEvents ? (
               <div key={listKey} className={cn(listClass, "stagger-animation")}>
-                {visibleEvents.map((event) => (
+                {visibleEvents.map((event, i) => (
                   <EventCard
                     key={event.id}
                     event={event}
                     onSelect={handleEventSelect}
                     selected={desktop && sheetOpen && selectedEvent?.id === event.id}
+                    preload={i < firstOpenFlyers}
                   />
                 ))}
               </div>
@@ -482,10 +520,37 @@ export default function HomePage() {
           onOpenChange={(next) => (next ? setSheetOpen(true) : closeEvent())}
           onSelectArtist={(artist) => {
             setSelectedArtist(artist);
+            setArtistFromFavs(false);
             setArtistOpen(true);
           }}
           onSelectVenue={(venue) => {
+            setVenueFromSearch(false);
             setSelectedVenue(venue);
+            setVenueFromFavs(null);
+            setVenueOpen(true);
+          }}
+        />
+
+        <FavouritesSheet
+          open={favsOpen}
+          onOpenChange={setFavsOpen}
+          events={allEvents}
+          selectedDate={selectedDate}
+          onOpenEvent={(event, day) => {
+            // A saved event may belong to another night; the listing follows it,
+            // as it does for a search result.
+            if (day && day !== dateString) setSelectedDate(new Date(`${day}T12:00:00`));
+            handleEventSelect(event);
+          }}
+          onOpenArtist={(artist) => {
+            setSelectedArtist(artist);
+            setArtistFromFavs(true);
+            setArtistOpen(true);
+          }}
+          onOpenVenue={(venue) => {
+            setVenueFromSearch(false);
+            setSelectedVenue(venue.name);
+            setVenueFromFavs({ id: venue.id });
             setVenueOpen(true);
           }}
         />
@@ -510,8 +575,10 @@ export default function HomePage() {
           // this sheet is only ever opened from the venue line of the event
           // that is already selected, so the two cannot disagree. Null for
           // anything that came from the saved index, which has no venue ids.
-          venueId={selectedEvent?.venue.id ?? null}
-          ticketsUrl={selectedEvent?.url ?? null}
+          // A venue opened from search or from Favourites is not the selected
+          // event's venue: it must not borrow that event's id or ticket link.
+          venueId={venueFromFavs ? venueFromFavs.id : venueFromSearch ? null : (selectedEvent?.venue.id ?? null)}
+          ticketsUrl={venueFromFavs || venueFromSearch ? null : (selectedEvent?.url ?? null)}
           open={venueOpen}
           onOpenChange={setVenueOpen}
           onSeeOnMap={(v) => { setVenueOpen(false); openMap(v); }}
@@ -523,6 +590,8 @@ export default function HomePage() {
           artist={selectedArtist}
           open={artistOpen}
           onOpenChange={setArtistOpen}
+          from={artistFromFavs ? "favourites" : "event"}
+          autoplay={!artistFromFavs}
         />
 
         {/* Picking a result jumps the listings to that night and opens it,
@@ -536,6 +605,22 @@ export default function HomePage() {
           // hide events from a list that has not been told it is filtered.
           browsing={allEvents}
           browsingLabel={format(selectedDate, "EEE, MMM d")}
+          // A DJ or venue row: the search puts itself away and the same sheet
+          // the event's lineup chips and venue line open takes its place.
+          // Reopening search lands back on the same results.
+          onOpenArtist={(artist) => {
+            setSearchOpen(false);
+            setArtistFromFavs(false);
+            setSelectedArtist(artist);
+            setArtistOpen(true);
+          }}
+          onOpenVenue={(name) => {
+            setSearchOpen(false);
+            setVenueFromFavs(null);
+            setVenueFromSearch(true);
+            setSelectedVenue(name);
+            setVenueOpen(true);
+          }}
           onSelect={(event) => {
             setSearchOpen(false);
             const day = event.date.slice(0, 10);

@@ -2,13 +2,18 @@ import { useState } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { DayPicker } from "react-day-picker";
 import { addDays, endOfMonth, startOfMonth } from "date-fns";
-import { CalendarDays } from "lucide-react";
 import { currentNight } from "@/lib/night";
 
 interface CalendarPopoverProps {
   selectedDate: Date;
   onDateChange: (date: Date) => void;
   align?: "center" | "end";
+  /**
+   * What opens the calendar. The header passes the centred date, which is the
+   * iOS idiom (tap the date, get the month) and frees the icon slot for
+   * Favourites.
+   */
+  children: React.ReactElement;
 }
 
 /**
@@ -63,7 +68,8 @@ const HISTORY_AHEAD_DAYS = 365;
 export function CalendarPopover({
   selectedDate,
   onDateChange,
-  align = "end",
+  align = "center",
+  children,
 }: CalendarPopoverProps) {
   const [open, setOpen] = useState(false);
 
@@ -77,14 +83,7 @@ export function CalendarPopover({
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger asChild>
-        <button
-          aria-label="Pick a date"
-          className="tap rounded-md text-muted-foreground hover:text-foreground active:text-foreground active:scale-95 transition-all"
-        >
-          <CalendarDays className="h-[20px] w-[20px]" />
-        </button>
-      </Popover.Trigger>
+      <Popover.Trigger asChild>{children}</Popover.Trigger>
 
       <Popover.Portal>
         <Popover.Content

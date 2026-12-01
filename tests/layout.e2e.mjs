@@ -682,7 +682,7 @@ check("and does not move type",
   // The icon-only controls are square and fixed in both dimensions, since they
   // carry no text to grow. Checked by name, so this cannot be satisfied by a
   // control quietly disappearing from the screen.
-  const ICONS = ["Search events", "Pick a date", "Customize"];
+  const ICONS = ["Search events", "Favourites", "Customize"];
   // From the pre-sheet snapshot: with a sheet open these sit behind it on a
   // page that has been scaled back to 0.933, so they measure 41 and are not
   // pressable anyway. See the note in `measure`.
@@ -725,7 +725,7 @@ check("and does not move type",
     return d.toLocaleString("en-US", { month: "long", year: "numeric" });
   };
 
-  await p.locator('button[aria-label="Pick a date"]').click();
+  await p.locator(`button[aria-label$=". Pick a date"]`).click();
   const popover = p.locator("[data-radix-popper-content-wrapper]");
   await popover.waitFor({ timeout: 5000 });
 
@@ -1017,9 +1017,19 @@ check("and does not move type",
     first.eventDates.join(", "),
   );
   check(
-    "a first open requests only the flyers within a screen of the viewport",
-    first.flyers >= 5 && first.flyers <= 18 && first.flyers < first.cards,
+    // FIRST_OPEN_FLYERS: the owner's budget of about 700 KB on a first open.
+    "a first open requests the first 32 cards' flyers and no more",
+    first.flyers === 32 && first.cards === 40,
     `${first.flyers} of ${first.cards} cards`,
+  );
+  const saverFirst = await intentRun({
+    saveData: true,
+    actions: async (p, { flyers }) => ({ flyers: distinct(flyers) }),
+  });
+  check(
+    "on Save-Data a first open requests only what is near the screen",
+    saverFirst.flyers > 0 && saverFirst.flyers < 20,
+    `${saverFirst.flyers} flyers`,
   );
 
   // 2. Reaching for a date chip prefetches that day and no other.
@@ -1092,6 +1102,95 @@ check("and does not move type",
     saver.after === saver.before,
     `${saver.before} -> ${saver.after}`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// A day that did not load must never be drawn as another day's list.
+//
+// `keepPreviousData` holds the last night on screen while the next loads,
+// which is right for a second and wrong for ever. Offline, the query used to
+// be *paused* (no error, not "fetching"), so the previous night stayed under
+// the new date, undimmed, with its count in the header.
+{
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const p = await ctx.newPage();
+  let mode = "ok";
+  // Every held request, not the last: stepping a day also prefetches the next,
+  // and a single slot would be overwritten by it and strand the one on screen.
+  const held = [];
+  const dayEvents = (day) =>
+    Array.from({ length: 3 }, (_, i) => ({ ...ev(i), id: `${day}-${i}`, title: `Night ${day} number ${i}`, date: `${day}T00:00:00.000` }));
+  await p.route("**/api/events*", async (route) => {
+    const day = new URL(route.request().url()).searchParams.get("date");
+    if (mode === "ok") {
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ date: day, count: 3, events: dayEvents(day) }) });
+    }
+    if (mode === "slow") {
+      await new Promise((r) => held.push(r));
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ date: day, count: 3, events: dayEvents(day) }) });
+    }
+    if (mode === "500") {
+      return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"boom"}' });
+    }
+    return route.abort();
+  });
+  await p.route("**/{images,imgproxy}.ra.co/**", (route) => route.abort());
+  await p.goto(BASE, { waitUntil: "domcontentloaded" });
+  await p.waitForSelector("article", { timeout: 20000 });
+  const rail = (n) => p.locator('[aria-label^="Today"]').locator(`xpath=following-sibling::button[${n}]`);
+  const state = () =>
+    p.evaluate(() => ({
+      header: document.querySelector("header").innerText,
+      cards: document.querySelectorAll("article").length,
+      first: document.querySelector("article")?.innerText ?? "",
+      opacity: parseFloat(getComputedStyle(document.querySelector("main > div")).opacity),
+      text: document.querySelector("main").innerText,
+    }));
+  const noCount = (s) => !/\d+ events?/.test(s.header);
+
+  // 1. A slow load: the old list may stay, but it must not pass for the new day.
+  mode = "slow";
+  await rail(1).click();
+  await p.waitForTimeout(500);
+  const slow = await state();
+  check("while a day loads, the previous list is dimmed",
+    slow.cards > 0 && slow.opacity < 0.9, `${slow.cards} cards at opacity ${slow.opacity}`);
+  check("and the header does not report that list's count as the new day's",
+    noCount(slow), slow.header.replace(/\n/g, " | "));
+  mode = "ok";
+  held.splice(0).forEach((release) => release());
+  await p.waitForFunction(
+    () =>
+      document.querySelector("article")?.innerText.includes("Night") &&
+      parseFloat(getComputedStyle(document.querySelector("main > div")).opacity) === 1,
+  );
+
+  // 2. Offline: a paused query raises no error, so it must not be paused.
+  mode = "abort";
+  await ctx.setOffline(true);
+  await rail(5).click();
+  await p.waitForSelector("text=You're offline", { timeout: 8000 }).catch(() => undefined);
+  const off = await state();
+  check("offline, a day that cannot be loaded replaces the old list with a notice naming it",
+    off.cards === 0 && /offline/i.test(off.text) && /(Wed|Thu|Fri|Sat|Sun|Mon|Tue), [A-Z][a-z]{2} \d+/.test(off.text),
+    off.text.replace(/\n/g, " | ").slice(0, 120));
+  check("and the header shows no count belonging to another day", noCount(off));
+  check("and the notice has a retry the thumb can hit",
+    await p.getByRole("button", { name: /retry/i }).evaluate((b) => b.getBoundingClientRect().height >= 44).catch(() => false));
+  await ctx.setOffline(false);
+  mode = "ok";
+  await p.getByRole("button", { name: /retry/i }).click();
+  await p.waitForSelector("article", { timeout: 8000 });
+  check("retrying with the network back shows that day's own list", (await state()).first.includes("Night "));
+
+  // 3. A server error, online.
+  mode = "500";
+  await rail(8).click();
+  await p.waitForSelector("text=Failed to load events", { timeout: 8000 }).catch(() => undefined);
+  const err = await state();
+  check("a 500 replaces the list with the error state, naming the day",
+    err.cards === 0 && /couldn.t load/i.test(err.text) && noCount(err), err.text.replace(/\n/g, " | ").slice(0, 120));
+  await ctx.close();
 }
 
 await browser.close();

@@ -12,7 +12,28 @@ interface EventThumbProps {
   eager?: boolean;
   /** How large the flyer is drawn, and so which size to fetch. */
   variant?: FlyerKind;
+  /**
+   * Fetched at open, whether or not it is near the screen yet: one of the first
+   * `FIRST_OPEN_FLYERS` cards of the night. It still queues behind the flyers
+   * actually on screen.
+   */
+  preload?: boolean;
 }
+
+/**
+ * How many of the night's flyers a first open fetches: the owner's budget, 1
+ * December, about 700 KB. A card's thumbnail from RA's resizer is about 20 KB
+ * at the iPhone's 3x, so 32 cards is roughly 650 KB of flyers, which on a busy
+ * night is about four screens of list: a thumb flicking down on one bar of
+ * signal meets pictures, not grey boxes. On a quiet night it is all of them.
+ * Every card past it loads as the list scrolls toward it.
+ *
+ * A count, not a distance. The list's cards use `content-visibility: auto`, so
+ * the browser does not lay out a card far below the screen at all, and a
+ * "within N screens" observer never fires for it: at "three screens ahead" the
+ * loading stopped at two and a half, wherever the browser drew the line.
+ */
+export const FIRST_OPEN_FLYERS = 32;
 
 /**
  * RA flyer with a fallback chain and a graceful placeholder.
@@ -33,6 +54,7 @@ export function EventThumb({
   fallbackTextClass = "text-xl",
   eager = false,
   variant = "thumb",
+  preload = false,
 }: EventThumbProps) {
   // Fixed when the flyer first mounts (it may drop the direct resizer if this
   // page has learned the client is refused there); the index only moves
@@ -53,7 +75,7 @@ export function EventThumb({
   // listener has shown interest in; and it is not ours to tune. So the margin
   // is ours: an IntersectionObserver with one viewport height above and below.
   // `eager` (the sheet's hero, the full-screen viewer) is always near.
-  const [near, setNear] = useState(eager);
+  const [near, setNear] = useState(eager || preload);
   // On screen when it became near: fetched first. The card below the fold, which
   // is only being fetched ahead of need, queues behind it instead of sharing the
   // connection with the cards the listener is looking at.

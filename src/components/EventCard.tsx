@@ -1,7 +1,11 @@
 import { memo } from "react";
 import { Clock } from "lucide-react";
 import { EventThumb } from "@/components/EventThumb";
+import { StarMark } from "@/components/FavouriteStar";
+import { useFavourites, useIsFavourite } from "@/hooks/useFavourites";
 import { usePrefetchEventImage } from "@/hooks/useEvents";
+import { useLongPress } from "@/hooks/useLongPress";
+import { eventFavourite } from "@/lib/favourites";
 import { formatEventDay } from "@/lib/formatEventDay";
 import { formatTime } from "@/lib/formatTime";
 import type { Event } from "@/types/event";
@@ -16,6 +20,8 @@ interface EventCardProps {
    * where the open event is a sheet over the list and the card is not seen.
    */
   selected?: boolean;
+  /** One of the first cards of the night: its flyer is fetched at open. */
+  preload?: boolean;
 }
 
 /**
@@ -30,12 +36,33 @@ interface EventCardProps {
  * likely to be mid-scroll. Only worth it because `onSelect` is stable; an
  * inline handler would defeat it silently.
  */
-function EventCardRow({ event, onSelect, showDate = false, selected = false }: EventCardProps) {
+function EventCardRow({ event, onSelect, showDate = false, selected = false, preload = false }: EventCardProps) {
   const warmImage = usePrefetchEventImage();
+
+  // State only, on the card: a small filled star by the title. The control is
+  // the star in the event sheet; the card has no room for a 44pt button.
+  const starred = useIsFavourite("events", { id: event.id });
+  const { toggle } = useFavourites();
+  // Holding the card with a finger stars it. Nothing else on the card uses a
+  // hold (the only other user of `useLongPress` is the flyer inside the event
+  // sheet), so the gesture is free here. A finger only: a mouse that lingers
+  // 350ms on a click is a slow click, not a request, and would otherwise star
+  // the event it was about to open.
+  const hold = useLongPress(() => toggle("events", eventFavourite(event)));
 
   return (
     <button
-      onClick={() => onSelect(event)}
+      onClick={() => {
+        if (hold.consumeClick()) return;
+        onSelect(event);
+      }}
+      onPointerDown={(e) => {
+        if (e.pointerType === "touch") hold.handlers.onPointerDown(e);
+      }}
+      onPointerMove={hold.handlers.onPointerMove}
+      onPointerUp={hold.handlers.onPointerUp}
+      onPointerCancel={hold.handlers.onPointerCancel}
+      onPointerLeave={hold.handlers.onPointerLeave}
       // Same trigger as the date rail's data prefetch (`DatePicker`) and the
       // lineup's artist prefetch — warm the flyer the detail sheet is about to
       // show eagerly, before the tap that opens it lands.
@@ -44,7 +71,7 @@ function EventCardRow({ event, onSelect, showDate = false, selected = false }: E
       // `.scroll-card` lets the browser skip a card that is off screen — see
       // index.css. On the outer button rather than the <article>, so the
       // skipped box is the whole row including its share of the list gap.
-      className="scroll-card block w-full text-left group"
+      className="scroll-card no-callout block w-full select-none text-left group"
       // Hooks for the desktop layout: which card is open, and which buttons
       // the J/K keys walk between. Inert on the phone.
       data-event-card=""
@@ -84,6 +111,7 @@ function EventCardRow({ event, onSelect, showDate = false, selected = false }: E
             imageUrl={event.imageUrl}
             alt={event.title}
             fallbackLabel={event.venue.name}
+            preload={preload}
           />
 
           {event.isPick && (
@@ -142,6 +170,7 @@ function EventCardRow({ event, onSelect, showDate = false, selected = false }: E
               "Body Hack" and "Rival Consoles", separating each title from its
               own venue by more than the gap to the next card. */}
           <h3 className="type-headline text-sm font-semibold text-foreground leading-tight line-clamp-2 group-hover:text-primary transition-colors desk:text-base">
+            {starred && <StarMark className="mr-[0.3em] -mt-[0.1em] align-middle" />}
             {event.title}
           </h3>
 
