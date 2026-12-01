@@ -1017,9 +1017,19 @@ check("and does not move type",
     first.eventDates.join(", "),
   );
   check(
-    "a first open requests only the flyers within a screen of the viewport",
-    first.flyers >= 5 && first.flyers <= 18 && first.flyers < first.cards,
+    // FIRST_OPEN_FLYERS: the owner's budget of about 700 KB on a first open.
+    "a first open requests the first 32 cards' flyers and no more",
+    first.flyers === 32 && first.cards === 40,
     `${first.flyers} of ${first.cards} cards`,
+  );
+  const saverFirst = await intentRun({
+    saveData: true,
+    actions: async (p, { flyers }) => ({ flyers: distinct(flyers) }),
+  });
+  check(
+    "on Save-Data a first open requests only what is near the screen",
+    saverFirst.flyers > 0 && saverFirst.flyers < 20,
+    `${saverFirst.flyers} flyers`,
   );
 
   // 2. Reaching for a date chip prefetches that day and no other.

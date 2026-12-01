@@ -1,3 +1,4 @@
+import { FIRST_OPEN_FLYERS } from "@/components/EventThumb";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router-dom";
@@ -26,6 +27,7 @@ import { PaneTarget } from "@/components/ui/drawer";
 import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
 import {
+  conservativeConnection,
   useEventCacheUpdates,
   isLiveDay,
   useEvents,
@@ -361,6 +363,9 @@ export default function HomePage() {
   // there would be a lie the user can't undo without guessing why.
   const filteredOut = hasEvents && visibleEvents.length === 0;
 
+  // A phone asking to save data gets only what is on screen, as before.
+  const firstOpenFlyers = conservativeConnection() ? 0 : FIRST_OPEN_FLYERS;
+
   return (
     <>
       <SplashScreen isVisible={showSplash} />
@@ -471,12 +476,13 @@ export default function HomePage() {
               </div>
             ) : hasEvents ? (
               <div key={listKey} className={cn(listClass, "stagger-animation")}>
-                {visibleEvents.map((event) => (
+                {visibleEvents.map((event, i) => (
                   <EventCard
                     key={event.id}
                     event={event}
                     onSelect={handleEventSelect}
                     selected={desktop && sheetOpen && selectedEvent?.id === event.id}
+                    preload={i < firstOpenFlyers}
                   />
                 ))}
               </div>

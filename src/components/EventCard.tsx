@@ -20,6 +20,8 @@ interface EventCardProps {
    * where the open event is a sheet over the list and the card is not seen.
    */
   selected?: boolean;
+  /** One of the first cards of the night: its flyer is fetched at open. */
+  preload?: boolean;
 }
 
 /**
@@ -34,7 +36,7 @@ interface EventCardProps {
  * likely to be mid-scroll. Only worth it because `onSelect` is stable; an
  * inline handler would defeat it silently.
  */
-function EventCardRow({ event, onSelect, showDate = false, selected = false }: EventCardProps) {
+function EventCardRow({ event, onSelect, showDate = false, selected = false, preload = false }: EventCardProps) {
   const warmImage = usePrefetchEventImage();
 
   // State only, on the card: a small filled star by the title. The control is
@@ -109,6 +111,7 @@ function EventCardRow({ event, onSelect, showDate = false, selected = false }: E
             imageUrl={event.imageUrl}
             alt={event.title}
             fallbackLabel={event.venue.name}
+            preload={preload}
           />
 
           {event.isPick && (
